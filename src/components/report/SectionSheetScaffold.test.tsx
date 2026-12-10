@@ -10,6 +10,8 @@ import { Text } from 'react-native';
 import { render, screen } from '@testing-library/react-native';
 
 import { ThemeProvider } from '../../theme';
+import { TextField } from '../TextField';
+import { EntryCard } from './EntryCard';
 import { SectionSheetScaffold } from './SectionSheetScaffold';
 
 function renderScaffold(readOnly: boolean) {
@@ -43,6 +45,28 @@ describe('SectionSheetScaffold read-only notice', () => {
     renderScaffold(false);
 
     expect(screen.queryByTestId('sheet-readonly')).toBeNull();
+  });
+
+  it('makes text fields non-editable and hides remove controls when readOnly (MULT-58)', () => {
+    // pointerEvents="none" only blocks pointer hits: on web a field still took
+    // keyboard focus and typing, which the lifecycle guard then silently dropped.
+    const tree = (readOnly: boolean) => (
+      <ThemeProvider>
+        <SectionSheetScaffold visible title="T" onClose={jest.fn()} readOnly={readOnly}>
+          <EntryCard title="Delivery 1" onRemove={jest.fn()}>
+            <TextField label="Supplier" value="ACME" onChangeText={jest.fn()} testID="f" />
+          </EntryCard>
+        </SectionSheetScaffold>
+      </ThemeProvider>
+    );
+
+    const { rerender } = render(tree(true));
+    expect(screen.getByTestId('f').props.editable).toBe(false);
+    expect(screen.queryByLabelText('Remove Delivery 1')).toBeNull();
+
+    rerender(tree(false));
+    expect(screen.getByTestId('f').props.editable).not.toBe(false);
+    expect(screen.getByLabelText('Remove Delivery 1')).toBeTruthy();
   });
 
   it('suppresses the "None today" affirmation when readOnly, matching the write it would issue', () => {

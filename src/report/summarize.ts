@@ -17,6 +17,7 @@
  */
 import type { WeatherRow } from '../data/types';
 import type { Json, SectionKind } from '../sync/types';
+import { sectionMetaFor } from './sectionMeta';
 
 export type SectionState = 'filled' | 'none' | 'empty';
 
@@ -67,8 +68,23 @@ function fromCount(count: number, isComplete: boolean, describe: () => string): 
 /**
  * Summarize one non-weather section from its payload + completeness flag.
  * Weather has its own row shape — use {@link summarizeWeather}.
+ *
+ * An untouched section PRD §7 marks as collapsing ("Collapses?" column,
+ * `collapsesWhenEmpty`) reads "None today — tap to add" (MULT-63). It stays
+ * `empty`, not `none`: nobody affirmed it, so it keeps the untouched tint.
  */
 export function summarizeSection(
+  kind: Exclude<SectionKind, 'weather'>,
+  payload: Json,
+  isComplete: boolean,
+): SectionSummary {
+  const summary = summarizeKind(kind, payload, isComplete);
+  return summary.state === 'empty' && sectionMetaFor(kind).collapsesWhenEmpty
+    ? { ...summary, text: 'None today — tap to add' }
+    : summary;
+}
+
+function summarizeKind(
   kind: Exclude<SectionKind, 'weather'>,
   payload: Json,
   isComplete: boolean,

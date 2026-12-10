@@ -16,6 +16,27 @@ describe('summarizeSection — tri-state', () => {
     });
   });
 
+  test.each(['deliveries', 'equipment', 'inspections', 'delays', 'visitors', 'rfis'] as const)(
+    'untouched collapsing section %s reads "None today — tap to add" (MULT-63, PRD §7)',
+    (kind) => {
+      expect(summarizeSection(kind, { rows: [], entries: [] }, false)).toEqual({
+        text: 'None today — tap to add',
+        state: 'empty',
+      });
+    },
+  );
+
+  test('untouched general notes also collapses (MULT-63)', () => {
+    expect(summarizeSection('general_notes', { text: '' }, false).text).toBe(
+      'None today — tap to add',
+    );
+  });
+
+  test('non-collapsing sections keep "Tap to add" (safety has its own affirmation)', () => {
+    expect(summarizeSection('safety', { rows: [] }, false).text).toBe('Tap to add');
+    expect(summarizeSection('work_performed', { rows: [] }, false).text).toBe('Tap to add');
+  });
+
   test('malformed payload never throws — treated as empty', () => {
     expect(summarizeSection('crew', null, false).state).toBe('empty');
     expect(summarizeSection('deliveries', 42, false).state).toBe('empty');

@@ -25,6 +25,7 @@ import { Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } fr
 import { useTheme } from '../../theme';
 import { BottomSheet } from '../BottomSheet';
 import { PrimaryButton } from '../PrimaryButton';
+import { ReadOnlyContext } from '../ReadOnlyContext';
 
 type Props = {
   readonly visible: boolean;
@@ -81,7 +82,9 @@ export function SectionSheetScaffold({
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
-        <View pointerEvents={readOnly ? 'none' : 'auto'}>{children}</View>
+        <ReadOnlyContext.Provider value={readOnly}>
+          <View pointerEvents={readOnly ? 'none' : 'auto'}>{children}</View>
+        </ReadOnlyContext.Provider>
       </ScrollView>
 
       {onNoneToday && !readOnly ? (
