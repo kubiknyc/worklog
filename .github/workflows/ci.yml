@@ -22,6 +22,12 @@ jobs:
           node-version: 22
           cache: npm
 
+      # MULT-101 (port of PunchLog MULT-98): the App Review demo password must
+      # never be committed again. Called directly, not through an npm script, so
+      # it runs before `npm ci` and needs no dependencies.
+      - name: Demo password check
+        run: node scripts/check-no-demo-password.mjs
+
       - name: Install dependencies
         run: npm ci
 

@@ -3,7 +3,7 @@
  *
  * Demo logins are gated on `__DEV__ && EXPO_PUBLIC_DEMO_LOGINS !== 'off'`
  * (`app/(auth)/login.tsx`). The `__DEV__` half is deliberate — it lets Metro
- * dead-code-eliminate the demo password literal and account list out of
+ * dead-code-eliminate the demo password and account list out of
  * production bundles regardless of env configuration, so it must NOT be
  * relaxed.
  *

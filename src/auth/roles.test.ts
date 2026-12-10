@@ -131,11 +131,11 @@ describe('isValidEmail', () => {
 
 describe('validateCredentials', () => {
   it('returns null for valid credentials', () => {
-    expect(validateCredentials('super@keystonebuild.com', 'punchlist123')).toBeNull();
+    expect(validateCredentials('super@keystonebuild.com', 'sample-pass-1')).toBeNull();
   });
 
   it('flags an invalid email', () => {
-    const result = validateCredentials('bad', 'punchlist123');
+    const result = validateCredentials('bad', 'sample-pass-1');
     expect(result?.field).toBe('email');
   });
 
