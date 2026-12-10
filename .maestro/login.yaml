@@ -9,7 +9,9 @@
 #
 # PRECONDITIONS
 #   1. A build with demo logins enabled. The demo-account rows are gated on
-#      `__DEV__` and on EXPO_PUBLIC_DEMO_LOGINS != 'off' (app/(auth)/login.tsx).
+#      `__DEV__`, on EXPO_PUBLIC_DEMO_LOGINS != 'off', and on
+#      EXPO_PUBLIC_DEMO_PASSWORD being set (app/(auth)/login.tsx). The password
+#      is never committed (MULT-101); it comes from the build environment.
 #      Use the `e2e-test` or `development` EAS profile:
 #        eas build --profile e2e-test --platform android
 #      A `preview` or `production` build has no demo rows and the fast path

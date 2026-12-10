@@ -23,9 +23,12 @@ an iOS simulator `.app`) with `EXPO_PUBLIC_DEMO_LOGINS=on`, which is what
 preconditions.
 
 **The profile also sets `developmentClient: true`, and must keep it.** Demo
-logins are gated on `__DEV__ && EXPO_PUBLIC_DEMO_LOGINS !== 'off'`
-(`app/(auth)/login.tsx`) — the `__DEV__` half is deliberate, letting Metro strip
-the demo password literal out of production bundles. Without
+logins are gated on `__DEV__ && EXPO_PUBLIC_DEMO_LOGINS !== 'off'` and on
+`EXPO_PUBLIC_DEMO_PASSWORD` being set (`app/(auth)/login.tsx`) — the `__DEV__`
+half is deliberate, letting Metro strip the demo password and account list out
+of production bundles. The password itself is never committed (MULT-101): it
+must be set in the EAS environment the `e2e-test` build uses, or the demo rows
+stay hidden. Without
 `developmentClient`, `__DEV__` is false, the gate short-circuits regardless of
 the env var, and both flows fail against a screen that never renders the demo
 rows (#16). Being a dev-client build, it needs a reachable Metro bundler at

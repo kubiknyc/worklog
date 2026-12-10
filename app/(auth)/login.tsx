@@ -40,19 +40,24 @@ const C = PALETTES.blueprint;
 const ERROR_TEXT = ERROR_COLORS.blueprint;
 
 // Seeded demo accounts (see jobsight-backend/supabase/seed.sql) — dev builds
-// by default, no .env entry needed; set `EXPO_PUBLIC_DEMO_LOGINS=off` to hide
-// them from a dev session (e.g. screenshot runs). Keeping `__DEV__` in the
-// gate lets Metro/terser dead-code-eliminate the password literal and account
-// list from production bundles regardless of env configuration.
+// only, and only when the local .env sets EXPO_PUBLIC_DEMO_PASSWORD (from the
+// password manager; the password is never committed, MULT-101). Set
+// `EXPO_PUBLIC_DEMO_LOGINS=off` to hide them from a dev session (e.g.
+// screenshot runs). Keeping `__DEV__` in the gate lets Metro/terser
+// dead-code-eliminate the password and account list from production bundles
+// regardless of env configuration.
 interface DemoAccount {
   readonly role: string;
   readonly name: string;
   readonly email: string;
 }
 
-const DEMO_LOGINS_ENABLED = __DEV__ && process.env.EXPO_PUBLIC_DEMO_LOGINS !== 'off';
+const DEMO_LOGINS_ENABLED =
+  __DEV__ &&
+  process.env.EXPO_PUBLIC_DEMO_LOGINS !== 'off' &&
+  !!process.env.EXPO_PUBLIC_DEMO_PASSWORD;
 
-const DEMO_PASSWORD = DEMO_LOGINS_ENABLED ? 'punchlist123' : '';
+const DEMO_PASSWORD = DEMO_LOGINS_ENABLED ? (process.env.EXPO_PUBLIC_DEMO_PASSWORD ?? '') : '';
 
 const DEMO_ACCOUNTS: readonly DemoAccount[] = DEMO_LOGINS_ENABLED
   ? [
