@@ -478,6 +478,60 @@ describe('SupabaseRepository.updateSection', () => {
       supabaseRepository.updateSection('report-1', 'crew', { headcount: 3 }, true),
     ).rejects.toThrow(WRITE_MASKED);
   });
+
+  it.each([
+    ['getWeather', 'report_weather', () => supabaseRepository.getWeather('report-1')],
+    ['listSections', 'report_sections', () => supabaseRepository.listSections('report-1')],
+  ] as const)(
+    '%s waits for an in-flight section write of that report (MULT-62)',
+    async (_name, table, read) => {
+      // Done flushes the tail edit and the screen reloads at once: without
+      // read-your-writes, the reload raced the RPC and kept the old summary.
+      let settle: (r: QueryResult) => void = () => {};
+      mockRpc.mockImplementationOnce(
+        () =>
+          new Promise<QueryResult>((resolve) => {
+            settle = resolve;
+          }),
+      );
+      const write = supabaseRepository.updateSection(
+        'report-1',
+        'weather',
+        { condition: 'Fog', tempF: null },
+        false,
+      );
+
+      const pendingRead = read();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(chains.some((c) => c.table === table)).toBe(false);
+
+      settle(OK);
+      await write;
+      await pendingRead;
+      expect(chains.some((c) => c.table === table)).toBe(true);
+    },
+  );
+
+  it('a read never waits on another report’s write', async () => {
+    let settle: (r: QueryResult) => void = () => {};
+    mockRpc.mockImplementationOnce(
+      () =>
+        new Promise<QueryResult>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const write = supabaseRepository.updateSection(
+      'report-2',
+      'weather',
+      { condition: 'Fog', tempF: null },
+      false,
+    );
+
+    await expect(supabaseRepository.getWeather('report-1')).resolves.toBeNull();
+    settle(OK);
+    await write;
+  });
 });
 
 describe('SupabaseRepository.updateSection while offline (MULT-56)', () => {

@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 
 import { useTheme } from '../theme';
+import { useReadOnly } from './ReadOnlyContext';
 
 type Props = {
   readonly label: string;
@@ -54,6 +55,7 @@ export function TextField({
   testID,
 }: Props) {
   const { colors, fonts, radii, sizes } = useTheme();
+  const readOnly = useReadOnly();
 
   return (
     <View style={styles.field}>
@@ -66,6 +68,7 @@ export function TextField({
           accessibilityLabel={label}
           value={value}
           onChangeText={onChangeText}
+          editable={!readOnly}
           placeholder={placeholder}
           placeholderTextColor={colors.faint}
           multiline={multiline}

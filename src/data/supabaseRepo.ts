@@ -11,7 +11,7 @@ import { uuidv4 } from '../lib/uuid';
 import { base64ToByteaHex, sectionWirePayload } from '../sync/rpcMap';
 import type { Mutation } from '../sync/types';
 import { supabase } from '../supabase/client';
-import { listHeldWrites, sendLatest } from './onlineOutbox';
+import { listHeldWrites, sendLatest, sendsSettled } from './onlineOutbox';
 import { fillWeather } from './weatherFill';
 import type {
   DailyReportRow,
@@ -107,6 +107,8 @@ class SupabaseRepository implements Repository {
   }
 
   async listSections(reportId: string): Promise<readonly ReportSectionRow[]> {
+    // Read-your-writes: a reload right after a sheet's Done-flush must see it (MULT-62).
+    await sendsSettled(reportId);
     const { data, error } = await supabase
       .from('report_sections')
       .select('report_id, section, payload, is_complete, updated_at')
@@ -127,6 +129,7 @@ class SupabaseRepository implements Repository {
   }
 
   async getWeather(reportId: string): Promise<WeatherRow | null> {
+    await sendsSettled(reportId); // read-your-writes, see listSections
     const { data, error } = await supabase
       .from('report_weather')
       .select(

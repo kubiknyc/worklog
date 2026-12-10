@@ -217,6 +217,19 @@ export function sendLatest(write: OutboxWrite): Promise<SendError> {
 }
 
 /**
+ * Settles once every send in flight for `reportId` has (landed, held, or been
+ * refused). Reads of that report's section data wait on it so a reload right
+ * after a sheet's Done-flush reads the write it just made (MULT-62) instead of
+ * racing the RPC and showing the old summary until something else reloads.
+ * Never rejects: each tail already swallows its error.
+ */
+export function sendsSettled(reportId: string): Promise<void> {
+  const prefix = `${reportId}:`;
+  const inFlight = [...tails].filter(([key]) => key.startsWith(prefix)).map(([, tail]) => tail);
+  return Promise.all(inFlight).then(() => undefined);
+}
+
+/**
  * The newest content for a section that has not reached the server — in
  * flight or held first, else parked — or null. Seeds a reopened section sheet
  * so the next edit builds on the offline text instead of replacing it.

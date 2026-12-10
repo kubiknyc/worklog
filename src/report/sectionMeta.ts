@@ -8,8 +8,8 @@
  * deliberately NOT `SECTION_KINDS` order (that array is the sync-payload
  * discriminator's own ordering, doc 06 drain order — a different concern).
  *
- * `collapsesWhenEmpty` mirrors PRD §7's "Collapses?" column, but has no reader
- * yet — see the field's own note.
+ * `collapsesWhenEmpty` mirrors PRD §7's "Collapses?" column; `summarizeSection`
+ * reads it for the empty-row copy.
  *
  * "ONE place" is now literal: `REPORT_ROWS` (what the screen actually renders)
  * is derived from `SECTION_META`, and every kind is guaranteed an entry by a
@@ -29,10 +29,6 @@ export interface SectionMeta {
    * PRD §7 "Collapses?" — intended to drive the empty-state copy, not
    * visibility: a collapsing section shows "None today — tap to add" when
    * empty, a non-collapsing one always shows its full row.
-   *
-   * **NOT IMPLEMENTED.** Nothing reads this field, so the distinction does not
-   * exist on screen yet (#22). It is kept because the PRD column is real; wire
-   * it into the report-detail row before treating it as behaviour.
    */
   readonly collapsesWhenEmpty: boolean;
 }
