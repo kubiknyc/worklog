@@ -15,6 +15,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useTheme } from '../theme';
+import { useReadOnly } from './ReadOnlyContext';
 
 type Props = {
   readonly value: number;
@@ -42,9 +43,11 @@ export function Stepper({
   unitLabel,
   accessibilityLabel,
   formatValue,
-  disabled = false,
+  disabled: disabledProp = false,
 }: Props) {
   const { colors, fonts, radii } = useTheme();
+  const readOnly = useReadOnly();
+  const disabled = disabledProp || readOnly; // MULT-58: locked report
 
   const atMin = disabled || value <= min;
   const atMax = disabled || value >= max;

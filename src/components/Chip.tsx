@@ -8,6 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text } from 'react-native';
 
 import { useTheme } from '../theme';
+import { useReadOnly } from './ReadOnlyContext';
 
 type Props = {
   readonly label: string;
@@ -19,21 +20,24 @@ type Props = {
 
 export function Chip({ label, selected, onPress, icon, disabled = false }: Props) {
   const { colors, fonts, radii } = useTheme();
+  // Read-only (MULT-58) blocks the press, incl. keyboard Enter on web, but skips
+  // the dim: a locked report's selections must stay legible.
+  const readOnly = useReadOnly();
   const textColor = selected ? colors.accentInk : colors.muted;
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected, disabled }}
+      accessibilityState={{ selected, disabled: disabled || readOnly }}
       accessibilityLabel={label}
-      disabled={disabled}
+      disabled={disabled || readOnly}
       onPress={onPress}
       style={({ pressed }) => [
         styles.chip,
         { borderColor: colors.border, borderRadius: radii.pill, backgroundColor: colors.surface2 },
         selected && { backgroundColor: colors.accent, borderColor: colors.accent },
         disabled && styles.disabled,
-        pressed && !disabled && styles.pressed,
+        pressed && !disabled && !readOnly && styles.pressed,
       ]}
     >
       {selected ? (

@@ -1,7 +1,6 @@
 /** InspectionsSectionSheet — entry-list archetype (PRD §7 Inspections). */
-import { Ionicons } from '@expo/vector-icons';
 import { useCallback } from 'react';
-import { Pressable, StyleSheet, Text } from 'react-native';
+import { StyleSheet, Text } from 'react-native';
 
 import type { InspectionEntry, InspectionsContent } from '../../data/sectionContent';
 import { uuidv4 } from '../../lib/uuid';
@@ -9,6 +8,7 @@ import { useTheme } from '../../theme';
 import { ChipRow } from '../ChipRow';
 import { PrimaryButton } from '../PrimaryButton';
 import { TextField } from '../TextField';
+import { AddEntryButton } from './AddEntryButton';
 import { EntryCard } from './EntryCard';
 import { SectionSheetScaffold } from './SectionSheetScaffold';
 import { INSPECTION_AGENCIES, INSPECTION_RESULTS } from './sectionConstants';
@@ -98,39 +98,11 @@ export function InspectionsSectionSheet({ visible, reportId, initial, onClose, r
           />
         </EntryCard>
       ))}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add inspection"
-        testID="sheet-inspections-add"
-        onPress={add}
-        style={({ pressed }) => [
-          styles.addBtn,
-          { borderColor: colors.border },
-          pressed && styles.pressed,
-        ]}
-      >
-        <Ionicons name="add" size={18} color={colors.accent} />
-        <Text style={[styles.addText, { color: colors.accent, fontFamily: fonts.ui.semibold }]}>
-          Add inspection
-        </Text>
-      </Pressable>
+      <AddEntryButton label="Add inspection" testID="sheet-inspections-add" onPress={add} />
     </SectionSheetScaffold>
   );
 }
 
 const styles = StyleSheet.create({
   label: { fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4 },
-  addBtn: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderRadius: 14,
-    padding: 12,
-  },
-  addText: { fontSize: 14 },
-  pressed: { opacity: 0.8 },
 });

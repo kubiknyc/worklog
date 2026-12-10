@@ -1,7 +1,6 @@
 /** EquipmentSectionSheet — relational archetype, add-by-name (PRD §7 Equipment). */
-import { Ionicons } from '@expo/vector-icons';
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Switch, Text } from 'react-native';
+import { StyleSheet, Switch, Text } from 'react-native';
 
 import type { EquipmentContent, EquipmentRowContent } from '../../data/sectionContent';
 import { uuidv4 } from '../../lib/uuid';
@@ -9,6 +8,7 @@ import { useTheme } from '../../theme';
 import { ChipRow } from '../ChipRow';
 import { PrimaryButton } from '../PrimaryButton';
 import { TextField } from '../TextField';
+import { AddEntryButton } from './AddEntryButton';
 import { EntryCard } from './EntryCard';
 import { SectionSheetScaffold } from './SectionSheetScaffold';
 import { EQUIPMENT_STATUS } from './sectionConstants';
@@ -69,6 +69,7 @@ export function EquipmentSectionSheet({ visible, reportId, initial, onClose, rea
       {draft.rows.map((row) => (
         <EntryCard key={row.id} title={row.name} onRemove={() => remove(row.id)}>
           <Switch
+            disabled={readOnly}
             value={row.on_site}
             onValueChange={(on_site) => update(row.id, { on_site })}
             trackColor={{ true: colors.accent, false: colors.surface2 }}
@@ -91,39 +92,11 @@ export function EquipmentSectionSheet({ visible, reportId, initial, onClose, rea
         value={pendingName}
         onChangeText={setPendingName}
       />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add equipment"
-        testID="sheet-equipment-add"
-        onPress={add}
-        style={({ pressed }) => [
-          styles.addBtn,
-          { borderColor: colors.border },
-          pressed && styles.pressed,
-        ]}
-      >
-        <Ionicons name="add" size={18} color={colors.accent} />
-        <Text style={[styles.addText, { color: colors.accent, fontFamily: fonts.ui.semibold }]}>
-          Add equipment
-        </Text>
-      </Pressable>
+      <AddEntryButton label="Add equipment" testID="sheet-equipment-add" onPress={add} />
     </SectionSheetScaffold>
   );
 }
 
 const styles = StyleSheet.create({
   caption: { fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4 },
-  addBtn: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderRadius: 14,
-    padding: 12,
-  },
-  addText: { fontSize: 14 },
-  pressed: { opacity: 0.8 },
 });
