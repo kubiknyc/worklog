@@ -30,6 +30,7 @@ import { supabase } from '../supabase/client';
 import { SITE_URL } from '../lib/legal';
 import { accountKey, clearAccountCaches, pruneAccountForCache } from './accountCaches';
 import type { Tables, TablesUpdate } from '../supabase/types';
+import { trackAuthChange } from './setPasswordSession';
 import { mergeEffectiveMemberships, type CompanyMembership, type Membership } from './roles';
 
 // expo_push_token is intentionally absent: migration 20260707000001 revokes it
@@ -248,7 +249,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
         // Purge the stored session locally (the server already rejects it —
         // a server-side revoke call would just fail again) and clear cached
         // PII, then land on the (auth) stack.
-        await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+        await trackAuthChange(supabase.auth.signOut({ scope: 'local' })).catch(() => undefined);
         await clearAccountCaches();
         commit(SIGNED_OUT);
         return;
@@ -327,7 +328,7 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     // skipped clearAccountCaches() would leave cached PII on the device.
     let revokeFailed = false;
     try {
-      const { error } = await supabase.auth.signOut();
+      const { error } = await trackAuthChange(supabase.auth.signOut());
       revokeFailed = error !== null;
       if (error) {
         console.warn('Sign-out request failed; clearing local session state anyway.', error);

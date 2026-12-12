@@ -142,14 +142,14 @@ export function RepositoryProvider({ children, repository }: Props) {
     setResolved(null);
     // userId arms the engine's pull phase (null signed-out → push-only).
     createPlatformRepository(userId)
-      .then(({ repo, engine }) => {
+      .then(({ repo, engine, readUnsent }) => {
         if (!active) return; // superseded build: never attach/start its engine late
         engineRef.current = engine;
         if (engine) {
           // Attach BEFORE children can render — attachEngine publishes the
           // engine's current state immediately, so a cold launch with queued
           // rows shows the right pending/parked counts from first paint.
-          detachRef.current = syncStatusHub.attachEngine(engine);
+          detachRef.current = syncStatusHub.attachEngine(engine, readUnsent);
           engine.start();
         }
         setDegraded(false);
@@ -169,8 +169,9 @@ export function RepositoryProvider({ children, repository }: Props) {
           engineRef.current = null;
           // The device queue is unreachable now; the only pending work is the
           // online repo's network-held writes, so count those (never a counter
-          // over a queue nothing will write to or drain).
-          syncStatusHub.setCounter(countHeldWrites);
+          // over a queue nothing will write to or drain). That queue may still
+          // hold work, so this counter can't vouch for there being none.
+          syncStatusHub.setCounter(countHeldWrites, null);
           setDegraded(true);
           setResolved(supabaseRepository);
         }

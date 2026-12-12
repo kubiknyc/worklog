@@ -9,7 +9,7 @@
  * data → sync — sync/types.ts owns SectionKind because it is fundamentally a
  * mutation-payload discriminator).
  */
-import type { SyncEngineApi } from '../sync/engineApi';
+import type { SyncEngineApi, UnsentReader } from '../sync/engineApi';
 import type { Json, Mutation, SectionKind } from '../sync/types';
 
 export type { Json, SectionKind };
@@ -89,6 +89,8 @@ export interface MemberRow {
 export interface PlatformRepoBundle {
   readonly repo: Repository;
   readonly engine: SyncEngineApi | null;
+  /** Present whenever `engine` is: what a change of account would delete. */
+  readonly readUnsent?: UnsentReader;
 }
 
 /** Input to `submitReport` (Task 5); `signerTitle` mirrors the optional PM/super

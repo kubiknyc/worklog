@@ -1,6 +1,6 @@
 import { Redirect } from 'expo-router';
 
-import { useAuth } from '../src/auth';
+import { getLinkPhase, useAuth } from '../src/auth';
 import { AuthSplash } from '../src/components';
 
 /**
@@ -15,6 +15,10 @@ import { AuthSplash } from '../src/components';
 export default function Index() {
   const { status } = useAuth();
 
+  // On native, every sign-in and sign-out rebuilds the repository behind a gate
+  // that unmounts the whole Stack, which then comes back at this route. An email
+  // link that was being opened lives on in linkFlow; go back to its screen.
+  if (getLinkPhase().kind !== 'idle') return <Redirect href="/set-password" />;
   if (status === 'loading') return <AuthSplash />;
   return <Redirect href={status === 'authed' ? '/(tabs)' : '/(auth)/login'} />;
 }

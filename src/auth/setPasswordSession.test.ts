@@ -1,179 +1,233 @@
 /**
- * updateAuthPassword's status mapping and applyAuthTokens' queue-loss guard.
- *
- * The status mapping is the whole reason UpdatePasswordResult is a
- * discriminated union rather than a boolean: an expired one-shot link and a
+ * updateAuthPassword's status mapping. This is the whole reason the result is
+ * a discriminated union rather than a boolean: an expired one-shot link and a
  * dropped connection need OPPOSITE next steps. Collapsing them told users with
- * a spent link to "check your connection", sending them into a retry loop
- * that could never succeed — on the only screen where an app user gets a
- * credential.
- *
- * The queue-loss guard (spec A5) is the reason applyAuthTokens takes a
- * `pendingMutationCount` producer at all: if user A has unsynced queued
- * mutations and taps user B's confirm/recovery link, applying B's session
- * rebuilds RepositoryProvider and wipes A's local cache — including the
- * queue — before any of it reaches the server. That swap must be refused,
- * never silently destructive.
+ * a spent link to "check your connection", sending them into a retry loop that
+ * could never succeed — on the only screen where an app user gets a credential.
  */
-import { applyAuthTokens, updateAuthPassword } from './setPasswordSession';
+import { AuthRetryableFetchError } from '@supabase/supabase-js';
 
-const mockUpdateUser = jest.fn();
+import type { AuthLinkType } from './authLink';
+import { applyCheckedLink, checkLink, updateAuthPassword } from './setPasswordSession';
+
+/** Both steps, with nothing in the way. */
+async function applyAuthTokens(access: string, refresh: string, type: AuthLinkType) {
+  const result = await checkLink(access, refresh, type);
+  if (result.kind !== 'checked') return result;
+  return applyCheckedLink(result.link, {
+    isWorkAtRisk: false,
+    isWanted: () => true,
+    isAbandoned: () => false,
+  });
+}
+
+const mockSave = jest.fn();
 const mockSetSession = jest.fn();
 const mockGetSession = jest.fn();
+const mockExchange = jest.fn();
 
 jest.mock('../supabase/client', () => ({
   supabase: {
     auth: {
-      updateUser: (...args: unknown[]) => mockUpdateUser(...args),
       setSession: (...args: unknown[]) => mockSetSession(...args),
-      getSession: (...args: unknown[]) => mockGetSession(...args),
+      getSession: () => mockGetSession(),
     },
   },
+  authRequest: (method: string, _path: string, body: object, token?: string) =>
+    method === 'PUT' ? mockSave(body, token) : mockExchange(body),
 }));
 
-/** Build a syntactically-valid (unsigned) JWT carrying only `sub` — GoTrue
- *  verifies the signature server-side; this module only reads the claim. */
-function fakeJwt(sub: string): string {
-  const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
-  const payload = Buffer.from(JSON.stringify({ sub })).toString('base64url');
-  return `${header}.${payload}.`;
-}
-
-function sessionFor(userId: string) {
-  return { data: { session: { user: { id: userId } } } };
-}
-
-const NO_SESSION = { data: { session: null } };
-
-beforeEach(() => {
-  mockUpdateUser.mockReset();
-  mockSetSession.mockReset();
-  mockGetSession.mockReset();
+const signedIn = (id: string) => ({
+  data: { session: { access_token: 'at', user: { id, email: `${id}@example.com` } } },
+  error: null,
 });
 
-describe('updateAuthPassword', () => {
-  it('reports ok when the password is accepted', async () => {
-    mockUpdateUser.mockResolvedValue({ error: null });
-    expect(await updateAuthPassword('correct-horse-battery-staple-42')).toEqual({ kind: 'ok' });
+beforeEach(() => {
+  mockExchange.mockReset();
+  mockSave.mockReset();
+  mockSetSession.mockReset();
+  mockGetSession.mockReset();
+  mockGetSession.mockResolvedValue(signedIn('u-1'));
+});
+
+it('reports ok when the password is accepted', async () => {
+  mockSave.mockResolvedValue({ status: 200, body: {} });
+  expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+    kind: 'ok',
   });
+});
 
-  it('sends the password through to GoTrue', async () => {
-    mockUpdateUser.mockResolvedValue({ error: null });
-    await updateAuthPassword('correct-horse-battery-staple-42');
-    expect(mockUpdateUser).toHaveBeenCalledWith({ password: 'correct-horse-battery-staple-42' });
+it('sends the password through to GoTrue', async () => {
+  mockSave.mockResolvedValue({ status: 200, body: {} });
+  await updateAuthPassword('correct-horse-battery-staple-42', 'u-1');
+  expect(mockSave).toHaveBeenCalledWith({ password: 'correct-horse-battery-staple-42' }, 'at');
+});
+
+it.each([401, 403])(
+  'maps %i to expired — the link is spent, retrying cannot work',
+  async (status) => {
+    mockSave.mockResolvedValue({ status, body: { message: 'unauthorized' } });
+    expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+      kind: 'expired',
+    });
+  },
+);
+
+it('maps a missing session to expired, not to a connection problem', async () => {
+  mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
+  expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+    kind: 'expired',
   });
+  expect(mockSave).not.toHaveBeenCalled();
+});
 
-  it.each([401, 403])(
-    'maps %i to expired — the link is spent, retrying cannot work',
-    async (status) => {
-      mockUpdateUser.mockResolvedValue({ error: { status, message: 'unauthorized' } });
-      expect(await updateAuthPassword('correct-horse-battery-staple-42')).toEqual({
-        kind: 'expired',
-      });
-    },
-  );
-
-  it('maps 422 to rejected and surfaces the server message', async () => {
-    mockUpdateUser.mockResolvedValue({ error: { status: 422, message: 'Password is too weak' } });
-    expect(await updateAuthPassword('short')).toEqual({
+it.each(['message', 'msg'])(
+  'maps 422 to rejected and surfaces the server text (%s)',
+  async (key) => {
+    mockSave.mockResolvedValue({
+      status: 422,
+      body: { code: 'same_password', [key]: 'Password is too weak' },
+    });
+    expect(await updateAuthPassword('short', 'u-1')).toEqual({
       kind: 'rejected',
       message: 'Password is too weak',
     });
-  });
+  },
+);
 
-  it('maps a transport failure (no status) to failed, which is the retryable one', async () => {
-    mockUpdateUser.mockResolvedValue({ error: { message: 'Network request failed' } });
-    expect(await updateAuthPassword('correct-horse-battery-staple-42')).toEqual({
-      kind: 'failed',
-    });
-  });
-
-  it('maps a 5xx to failed rather than expired', async () => {
-    mockUpdateUser.mockResolvedValue({ error: { status: 500, message: 'boom' } });
-    expect(await updateAuthPassword('correct-horse-battery-staple-42')).toEqual({
-      kind: 'failed',
-    });
-  });
-
-  // An expired link and an offline device must never collapse together again.
-  it('never reports expired for a non-auth failure', async () => {
-    for (const error of [{ status: 500 }, { status: 429 }, { message: 'offline' }]) {
-      mockUpdateUser.mockResolvedValue({ error });
-      expect((await updateAuthPassword('correct-horse-battery-staple-42')).kind).not.toBe(
-        'expired',
-      );
-    }
+it('maps a transport failure (no status) to failed, which is the retryable one', async () => {
+  mockSave.mockResolvedValue({ status: 0, body: null });
+  expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+    kind: 'failed',
   });
 });
 
-describe('applyAuthTokens — queue-loss guard (spec A5)', () => {
-  // THE regression this guard exists to prevent: user A has queued offline
-  // reports, taps user B's link, and the swap would wipe A's cache.
-  it('blocks a different-user session swap when mutations are pending', async () => {
-    mockGetSession.mockResolvedValue(sessionFor('user-a'));
-    const pendingMutationCount = jest.fn().mockResolvedValue(2);
+it('maps a 5xx to failed rather than expired', async () => {
+  mockSave.mockResolvedValue({ status: 500, body: { message: 'boom' } });
+  expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+    kind: 'failed',
+  });
+});
 
-    const result = await applyAuthTokens(fakeJwt('user-b'), 'rt', pendingMutationCount);
+// An expired link and an offline device must never collapse together again.
+it('never reports expired for a non-auth failure', async () => {
+  for (const status of [0, 400, 429, 500]) {
+    mockSave.mockResolvedValue({ status, body: {} });
+    expect((await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).kind).not.toBe(
+      'expired',
+    );
+  }
+});
 
-    expect(result).toEqual({ kind: 'blockedPendingSync' });
+it('reports failed, and sends nothing, when the session cannot be read', async () => {
+  mockGetSession.mockRejectedValue(new Error('keychain locked'));
+  expect(await updateAuthPassword('correct-horse-battery-staple-42', 'u-1')).toEqual({
+    kind: 'failed',
+  });
+  expect(mockSave).not.toHaveBeenCalled();
+});
+
+// What the tokens themselves do is covered on the real client, in
+// setPasswordSession.authjs.test.ts. These cases need a hand on the timing.
+describe('applyAuthTokens', () => {
+  const pair = (id: string) => ({
+    status: 200,
+    body: {
+      access_token: `at-${id}`,
+      refresh_token: `rt-${id}`,
+      user: { id, email: `${id}@example.com` },
+    },
+  });
+  beforeEach(() => {
+    mockGetSession.mockResolvedValue({ data: { session: null }, error: null });
+    mockExchange.mockResolvedValue(pair('u-2'));
+  });
+
+  it('applies the pair the server issued, not the one in the link', async () => {
+    let resolve!: (v: unknown) => void;
+    mockSetSession.mockReturnValue(new Promise((r) => (resolve = r)));
+    const p = applyAuthTokens('a', 'r', 'invite');
+    await new Promise(setImmediate);
+    expect(mockSetSession).toHaveBeenCalledWith({
+      access_token: 'at-u-2',
+      refresh_token: 'rt-u-2',
+    });
+    resolve({ data: { user: { id: 'u-2' } }, error: null });
+    expect(await p).toEqual({ kind: 'applied', account: { userId: 'u-2', email: null } });
+  });
+
+  it.each([
+    ['throws', () => mockSetSession.mockRejectedValue(new Error('keychain locked'))],
+    [
+      'answers with no user',
+      () => mockSetSession.mockResolvedValue({ data: { user: null }, error: null }),
+    ],
+  ])('setSession %s: can be retried', async (_label, arrange) => {
+    arrange();
+    expect(await applyAuthTokens('a', 'r', 'invite')).toEqual({ kind: 'unavailable' });
+  });
+
+  it.each([null, 'text', {}, { access_token: 'a', refresh_token: 'r' }, { user: { id: 'u-2' } }])(
+    'does not act on an incomplete answer (%j)',
+    async (body) => {
+      mockExchange.mockResolvedValue({ status: 200, body });
+      expect(await applyAuthTokens('a', 'r', 'invite')).toEqual({ kind: 'unavailable' });
+      expect(mockSetSession).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cold start: waits for the stored session before using the link at all', async () => {
+    let restore!: (v: unknown) => void;
+    mockGetSession.mockReturnValue(new Promise((r) => (restore = r)));
+    const p = applyAuthTokens('a', 'r', 'invite');
+    await new Promise(setImmediate);
+    expect(mockExchange).not.toHaveBeenCalled();
+
+    restore(signedIn('u-1'));
+    expect((await p).kind).toBe('otherAccount');
     expect(mockSetSession).not.toHaveBeenCalled();
   });
 
-  it('applies a different-user session once the pending count is zero', async () => {
-    mockGetSession.mockResolvedValue(sessionFor('user-a'));
-    mockSetSession.mockResolvedValue({ error: null });
-    const pendingMutationCount = jest.fn().mockResolvedValue(0);
-
-    const result = await applyAuthTokens(fakeJwt('user-b'), 'rt', pendingMutationCount);
-
-    expect(result).toEqual({ kind: 'ok' });
-    expect(mockSetSession).toHaveBeenCalledWith({
-      access_token: fakeJwt('user-b'),
-      refresh_token: 'rt',
+  it('looks again after the exchange: someone may have signed in meanwhile', async () => {
+    mockExchange.mockImplementation(async () => {
+      mockGetSession.mockResolvedValue(signedIn('u-1'));
+      return pair('u-2');
     });
+    expect((await applyAuthTokens('a', 'r', 'invite')).kind).toBe('otherAccount');
+    expect(mockSetSession).not.toHaveBeenCalled();
   });
 
-  it('never consults the counter for a same-user link', async () => {
-    mockGetSession.mockResolvedValue(sessionFor('user-a'));
-    mockSetSession.mockResolvedValue({ error: null });
-    const pendingMutationCount = jest.fn().mockResolvedValue(2);
-
-    const result = await applyAuthTokens(fakeJwt('user-a'), 'rt', pendingMutationCount);
-
-    expect(result).toEqual({ kind: 'ok' });
-    expect(pendingMutationCount).not.toHaveBeenCalled();
+  it.each([
+    [
+      'errors',
+      () =>
+        mockGetSession.mockResolvedValue({
+          data: { session: null },
+          error: { message: 'offline' },
+        }),
+    ],
+    ['throws', () => mockGetSession.mockRejectedValue(new Error('keychain locked'))],
+  ])('the stored session read %s: leaves the link alone', async (_label, arrange) => {
+    arrange();
+    expect(await applyAuthTokens('a', 'r', 'invite')).toEqual({ kind: 'unavailable' });
+    expect(mockExchange).not.toHaveBeenCalled();
   });
 
-  it('never consults the counter when nobody is currently signed in', async () => {
-    mockGetSession.mockResolvedValue(NO_SESSION);
-    mockSetSession.mockResolvedValue({ error: null });
-    const pendingMutationCount = jest.fn().mockResolvedValue(5);
-
-    const result = await applyAuthTokens(fakeJwt('user-b'), 'rt', pendingMutationCount);
-
-    expect(result).toEqual({ kind: 'ok' });
-    expect(pendingMutationCount).not.toHaveBeenCalled();
+  it('offline with a lapsed session: reports it after one read, not two long waits', async () => {
+    mockGetSession.mockResolvedValue({
+      data: { session: null },
+      error: new AuthRetryableFetchError('offline', 0),
+    });
+    expect(await applyAuthTokens('a', 'r', 'invite')).toEqual({ kind: 'unavailable' });
+    expect(mockGetSession).toHaveBeenCalledTimes(1);
   });
 
-  it('falls through to GoTrue validation unguarded when the token cannot be decoded', async () => {
-    mockSetSession.mockResolvedValue({ error: null });
-    const pendingMutationCount = jest.fn().mockResolvedValue(2);
-
-    const result = await applyAuthTokens('not-a-jwt', 'rt', pendingMutationCount);
-
-    expect(result).toEqual({ kind: 'ok' });
-    expect(mockGetSession).not.toHaveBeenCalled();
-    expect(pendingMutationCount).not.toHaveBeenCalled();
-    expect(mockSetSession).toHaveBeenCalledWith({ access_token: 'not-a-jwt', refresh_token: 'rt' });
-  });
-
-  it('reports rejected when GoTrue refuses the pair, guard or not', async () => {
-    mockGetSession.mockResolvedValue(sessionFor('user-a'));
-    mockSetSession.mockResolvedValue({ error: { message: 'invalid' } });
-    const pendingMutationCount = jest.fn().mockResolvedValue(0);
-
-    const result = await applyAuthTokens(fakeJwt('user-a'), 'rt', pendingMutationCount);
-
-    expect(result).toEqual({ kind: 'rejected' });
+  it('a dead stored session is cleared by the first read and no longer blocks the link', async () => {
+    mockGetSession.mockResolvedValueOnce({
+      data: { session: null },
+      error: { message: 'refresh token revoked' },
+    });
+    mockSetSession.mockResolvedValue({ data: { user: { id: 'u-2' } }, error: null });
+    expect((await applyAuthTokens('a', 'r', 'invite')).kind).toBe('applied');
   });
 });

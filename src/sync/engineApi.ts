@@ -27,6 +27,16 @@ export interface SyncState {
   readonly reparents: number;
 }
 
+/** Changes on this device that the server doesn't have, failed ones included. */
+export interface UnsentWork {
+  readonly count: number;
+  /** Whose they are, where the device keeps a record of that. */
+  readonly ownerUserId: string | null;
+}
+
+/** Counts in the queue itself. Rejects when it can't be read. */
+export type UnsentReader = () => Promise<UnsentWork>;
+
 export interface SyncEngineApi {
   /** Subscribe NetInfo/AppState triggers and kick the first sync. */
   start(): void;
