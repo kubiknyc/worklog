@@ -39,6 +39,7 @@ jest.mock('../supabase/client', () => ({
       }),
       signOut: (...args: unknown[]) => mockSignOut(...(args as [])),
       getUser: (...args: unknown[]) => mockGetUser(...(args as [])),
+      getSession: async () => ({ data: { session: null }, error: null }),
     },
     from: (...args: unknown[]) => mockFrom(...(args as [])),
     functions: { invoke: (...args: unknown[]) => mockInvoke(...(args as [])) },
@@ -53,6 +54,8 @@ jest.mock('./accountCaches', () => ({
 
 // eslint-disable-next-line import/first
 import { AuthProvider, useAuth } from './AuthProvider';
+// eslint-disable-next-line import/first
+import { applyCheckedLink } from './setPasswordSession';
 
 const FAKE_SESSION = { user: { id: 'user-1' } };
 const FAKE_SESSION_2 = { user: { id: 'user-2' } };
@@ -110,6 +113,24 @@ describe('AuthProvider.signOut', () => {
       await result.current.signOut();
     });
     expect(mockSignOut).toHaveBeenCalledTimes(1);
+  });
+
+  test('holds back an email link until it is done', async () => {
+    let finish!: () => void;
+    mockSignOut.mockReturnValueOnce(new Promise((r) => (finish = () => r({ error: null }))));
+    const { result } = renderHook(() => useAuth(), { wrapper });
+    const signOut = result.current.signOut();
+    const account = { userId: 'user-2', email: null };
+    const onAnswer = jest.fn();
+    const opening = applyCheckedLink(
+      { accessToken: 'at', refreshToken: 'rt', linkType: 'invite', account },
+      { isWorkAtRisk: true, isWanted: () => true, isAbandoned: () => false },
+    ).then(onAnswer);
+    await act(async () => {});
+    expect(onAnswer).not.toHaveBeenCalled();
+    await act(async () => finish());
+    await act(() => Promise.all([signOut, opening]));
+    expect(onAnswer).toHaveBeenCalledWith({ kind: 'blocked' });
   });
 
   test('success path clears caches and lands fully signed out, without a warning', async () => {

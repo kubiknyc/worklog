@@ -43,7 +43,9 @@ let mockUrl: string | null = null;
 jest.mock('expo-linking', () => ({ useLinkingURL: () => mockUrl, useURL: () => null }));
 
 type User = { id: string; email?: string };
+type Tokens = { access_token: string; refresh_token: string };
 let mockUser: User | null = null;
+let mockToken = 'at';
 let mockSessionError: { message: string } | null = null;
 /** While set, reading the stored session hangs until it resolves. */
 let mockSessionGate: Promise<void> | null = null;
@@ -58,7 +60,8 @@ jest.mock('../supabase/client', () => ({
         await mockSessionGate;
         return {
           data: {
-            session: mockUser && !mockSessionError ? { access_token: 'at', user: mockUser } : null,
+            session:
+              mockUser && !mockSessionError ? { access_token: mockToken, user: mockUser } : null,
           },
           error: mockSessionError,
         };
@@ -75,7 +78,14 @@ const mockSignOut = jest.fn();
 /** The user AuthProvider shows, which lags behind the stored session. */
 let mockShownId: string | null = null;
 jest.mock('./AuthProvider', () => ({
-  useAuth: () => ({ signOut: mockSignOut, userId: mockShownId }),
+  useAuth: () => ({
+    // Reported to the link flow, as the real one is (AuthProvider.test.tsx).
+    signOut: () =>
+      jest
+        .requireActual<typeof import('./setPasswordSession')>('./setPasswordSession')
+        .trackAuthChange((async () => mockSignOut())()),
+    userId: mockShownId,
+  }),
 }));
 
 const PAT: User = { id: 'u-pat', email: 'pat@example.com' };
@@ -130,6 +140,7 @@ beforeEach(async () => {
   mockShownId = null;
   setWork(0);
   mockUser = PAT;
+  mockToken = 'at';
   mockSessionError = null;
   mockSessionGate = null;
   mockUrl = linkFor(SAM);
@@ -143,9 +154,10 @@ beforeEach(async () => {
       body: { access_token: tokenFor(user), refresh_token: `new-refresh-${user.id}`, user },
     };
   });
-  mockSetSession.mockImplementation(async ({ refresh_token }: { refresh_token: string }) => {
+  mockSetSession.mockImplementation(async ({ access_token, refresh_token }: Tokens) => {
     mockUser = accounts.get(refresh_token.replace('new-refresh-', '')) ?? null;
-    return { data: { user: mockUser }, error: null };
+    mockToken = access_token;
+    return { data: { user: mockUser, session: { access_token } }, error: null };
   });
   mockSave.mockResolvedValue({ status: 200, body: {} });
   mockLocalSignOut.mockImplementation(async () => {
@@ -441,6 +453,26 @@ describe('a link the user walked away from while it was being checked', () => {
   });
 });
 
+it('a sign-in nobody is waiting for is undone before the next link is signed in', async () => {
+  mockUser = null;
+  const finish = holdSetSession();
+  let finishUndo!: () => void;
+  mockLocalSignOut.mockImplementationOnce(
+    () => new Promise<void>((r) => (finishUndo = () => ((mockUser = null), r()))),
+  );
+  render(ui());
+  await waitFor(() => expect(mockSetSession).toHaveBeenCalled());
+  await tap('sign-in');
+  mockUrl = linkFor(LEE);
+  await act(async () => screen.rerender(ui()));
+  await act(async () => finish());
+  expect(mockLocalSignOut).toHaveBeenCalledTimes(1);
+  expect(mockSetSession).toHaveBeenCalledTimes(1);
+  await act(async () => finishUndo());
+  expect(screen.getByText('This password is for lee@example.com.')).toBeTruthy();
+  expect(mockUser).toBe(LEE);
+});
+
 describe('going back instead of tapping a button', () => {
   it.each([
     ['the question', PAT, 'continue'],
@@ -517,15 +549,22 @@ describe('when the signed-in user changes underneath the screen', () => {
 });
 
 describe('a sign-out that never answers', () => {
+  let finishSignOut: () => void;
   beforeEach(async () => {
     mockShownId = PAT.id;
     render(ui());
     await at('continue');
     jest.useFakeTimers({ doNotFake: ['setImmediate'] }); // `act` itself needs that one
-    mockSignOut.mockReturnValueOnce(new Promise(() => {}));
+    mockSignOut.mockReturnValueOnce(
+      // auth-js removes whatever session is stored when it ends, not when it began.
+      new Promise<void>((r) => (finishSignOut = () => ((mockUser = null), r()))),
+    );
     await tap('continue');
   });
-  afterEach(() => jest.useRealTimers());
+  afterEach(async () => {
+    await act(async () => finishSignOut());
+    jest.useRealTimers();
+  });
 
   it('can be cancelled', async () => {
     await tap('cancel');
@@ -542,6 +581,37 @@ describe('a sign-out that never answers', () => {
     mockShownId = null; // it went through after all
     await act(async () => screen.rerender(ui()));
     expect(screen.getByText(/You're signed out on this device/)).toBeTruthy();
+  });
+
+  it('is the one a retry waits for, so it cannot end the new session', async () => {
+    await act(async () => void jest.advanceTimersByTime(15_000));
+    await tap('continue');
+    expect(mockSignOut).toHaveBeenCalledTimes(1);
+    expect(mockSetSession).not.toHaveBeenCalled();
+    await act(async () => finishSignOut());
+    expect(has('input')).toBe(true);
+    expect(mockUser).toBe(SAM);
+  });
+
+  it('holds back a link opened after Cancel, until it ends', async () => {
+    await tap('cancel');
+    mockUser = null; // nobody to ask about
+    mockUrl = linkFor(LEE);
+    await act(async () => screen.rerender(ui()));
+    expect(mockSetSession).not.toHaveBeenCalled();
+    await act(async () => finishSignOut());
+    expect(has('input')).toBe(true);
+    expect(mockUser).toBe(LEE);
+  });
+
+  it('does not hold a link back for ever without a word', async () => {
+    await tap('cancel');
+    mockUser = null;
+    mockUrl = linkFor(LEE);
+    await act(async () => screen.rerender(ui()));
+    await act(async () => void jest.advanceTimersByTime(15_000));
+    expect(has('unchecked')).toBe(true);
+    expect(mockSetSession).not.toHaveBeenCalled();
   });
 });
 
@@ -660,6 +730,43 @@ describe('the password form', () => {
     expect(has('input')).toBe(false);
     expect(mockExchange).not.toHaveBeenCalled();
     expect(getLinkPhase()).toEqual({ kind: 'idle' });
+  });
+
+  describe('when the save ends after the user has left', () => {
+    let finishSave: (v: unknown) => void;
+    beforeEach(async () => {
+      await openForm();
+      mockSave.mockReturnValueOnce(new Promise((r) => (finishSave = r)));
+      await save();
+      act(() => mockGoBack());
+      mockReplace.mockClear();
+    });
+
+    it.each([
+      ['saved', { status: 200, body: {} }],
+      ['refused', { status: 403, body: {} }],
+      ['lost', OFFLINE],
+    ])('leaves a newer link alone (%s)', async (_label, answer) => {
+      mockUrl = linkFor(LEE);
+      await act(async () => screen.rerender(ui()));
+      expect(has('continue')).toBe(true);
+      await act(async () => finishSave(answer));
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(screen.getByText(/lee@example\.com/)).toBeTruthy();
+      expect(has('error')).toBe(false);
+    });
+
+    it('goes nowhere, but still counts the link as used', async () => {
+      await act(async () => finishSave({ status: 200, body: {} }));
+      expect(mockReplace).not.toHaveBeenCalled();
+      expect(getLinkPhase()).toEqual({ kind: 'idle' });
+      expect(await AsyncStorage.getItem('finishedLinks')).toContain('s-u-sam');
+    });
+
+    it('does not call the link a problem', async () => {
+      await act(async () => finishSave({ status: 403, body: {} }));
+      expect(getLinkPhase()).toEqual({ kind: 'idle' });
+    });
   });
 
   it('is shown again for a link whose password was never saved', async () => {

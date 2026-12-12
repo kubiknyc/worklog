@@ -22,7 +22,7 @@ process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY = 'anon';
 
 // Loaded here, not imported: the client reads the two values above as it loads.
 const { supabase } = jest.requireActual<typeof import('../supabase/client')>('../supabase/client');
-const { applyCheckedLink, checkLink, updateAuthPassword } =
+const { applyCheckedLink, checkLink, trackAuthChange, updateAuthPassword } =
   jest.requireActual<typeof import('./setPasswordSession')>('./setPasswordSession');
 
 const ALLOW: ApplyGuard = {
@@ -245,6 +245,36 @@ describe('a link the user has walked away from', () => {
     expect(await open(startSession('b'), guard)).toEqual({ kind: 'dropped' });
     expect(await whoIsSignedIn()).toBeNull();
   });
+
+  it('leaves a sign-in of the same user, made in the meantime, alone', async () => {
+    const setSession = supabase.auth.setSession.bind(supabase.auth);
+    let own!: ServerSession;
+    jest.spyOn(supabase.auth, 'setSession').mockImplementationOnce(async (tokens) => {
+      const answer = await setSession(tokens);
+      own = await signIn('b'); // with their password
+      return answer;
+    });
+    const guard = { ...ALLOW, isAbandoned: () => true };
+    expect(await open(startSession('b'), guard)).toEqual({ kind: 'dropped' });
+    expect((await supabase.auth.getSession()).data.session?.refresh_token).toBe(own.tokens[0]);
+  });
+});
+
+it('a link waits for a sign-out that is still under way, which would end its session', async () => {
+  await signIn('a');
+  let letGo!: () => void;
+  const stalled = new Promise<void>((r) => (letGo = r));
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input).includes('/logout')) await stalled;
+    return server(input, init);
+  });
+  const signOut = trackAuthChange(supabase.auth.signOut());
+  const opening = open(startSession('a'));
+  await new Promise((r) => setTimeout(r, 50));
+  letGo();
+  await signOut;
+  expect((await opening).kind).toBe('applied');
+  expect(await whoIsSignedIn()).toBe('a');
 });
 
 it('a link that would cost another account its unsent work is not signed in', async () => {

@@ -25,13 +25,12 @@ import { readSessionId } from './linkAccount';
 import {
   applyCheckedLink,
   checkLink,
+  SIGN_OUT_WAIT_MS,
+  within,
   type Account,
   type ApplyGuard,
   type CheckedLink,
 } from './setPasswordSession';
-
-/** How long a switch waits for the sign-out before it lets the user try again. */
-const SIGN_OUT_WAIT_MS = 15_000;
 
 /** Device storage: session ids (never tokens) of links whose password was saved. */
 const FINISHED_LINKS_KEY = 'finishedLinks';
@@ -93,6 +92,8 @@ let latest: SessionLink | null = null;
 let seenToken: string | null = null;
 /** The check or switch under way. One at a time; leaving disowns it. */
 let running: object | null = null;
+/** The sign-out a switch started. A retry waits for it instead of adding another. */
+let signingOut: Promise<void> | null = null;
 /** The user AuthProvider last showed. */
 let shownUserId: string | null = null;
 const listeners = new Set<() => void>();
@@ -185,9 +186,6 @@ async function open(link: SessionLink, guard: Guard): Promise<LinkPhase | null> 
   return result.kind === 'invalid' ? INVALID : UNCHECKED;
 }
 
-/** True once the user has left `me` behind and nothing else has been opened. */
-const isAbandoned = (me: object) => running !== me && phase.kind === 'idle';
-
 /** Run `step` for the latest link, then again for any that arrived meanwhile. */
 async function work(step: typeof open): Promise<void> {
   if (running) return;
@@ -198,7 +196,7 @@ async function work(step: typeof open): Promise<void> {
       const link = latest;
       const outcome = await next(link, {
         isWanted: () => running === me && latest === link,
-        isAbandoned: () => isAbandoned(me),
+        isAbandoned: () => running !== me,
       });
       if (running !== me) return;
       // Ready even if a newer link has arrived: this one is the session now, and it
@@ -253,19 +251,6 @@ export async function retryLink(): Promise<void> {
   }
 }
 
-/** Rejects when `promise` takes longer than `ms`; the work itself goes on. */
-async function within(ms: number, promise: Promise<void>): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('timed out')), ms);
-  });
-  try {
-    await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * The user chose to sign out and use the link. The work is counted again first:
  * the prompt may have been open for a while. Not after the sign-out: native is
@@ -287,11 +272,14 @@ export async function switchAccount(signOut: () => Promise<void>): Promise<void>
       return;
     }
     if (!isMine()) return;
-    await within(SIGN_OUT_WAIT_MS, signOut());
+    signingOut ??= signOut().finally(() => {
+      signingOut = null;
+    });
+    await within(SIGN_OUT_WAIT_MS, signingOut);
     const result = await applyCheckedLink(link, {
       isWorkAtRisk: false,
       isWanted: isMine,
-      isAbandoned: () => isAbandoned(me),
+      isAbandoned: () => !isMine(),
     });
     if (result.kind === 'applied') {
       finish(readyFor(link.linkType, result.account, link.accessToken));

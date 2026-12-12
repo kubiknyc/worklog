@@ -162,6 +162,9 @@ export default function SetPasswordScreen() {
     // actually succeeded.
     if (savingRef.current || phase.kind !== 'ready') return;
     savingRef.current = true;
+    // Once the user has left, the answer is no longer theirs to act on: the screen
+    // may be showing a newer link, or be gone.
+    const hasLeft = () => getLinkPhase() !== phase;
     setFormError(null);
     try {
       // Registration collects no password, so this is the ONLY place an app
@@ -174,9 +177,10 @@ export default function SetPasswordScreen() {
       }
       setIsSaving(true);
       const result = await updateAuthPassword(password, phase.account.userId);
+      if (result.kind === 'ok') void rememberFinishedLink(phase.sessionId);
+      if (hasLeft()) return;
       switch (result.kind) {
         case 'ok':
-          void rememberFinishedLink(phase.sessionId);
           // Through app/index.tsx, not straight to the tabs — it's the single
           // place that gates on the welcome-seen flag.
           leave('/');
@@ -200,7 +204,8 @@ export default function SetPasswordScreen() {
       // updateAuthPassword is contracted to resolve, not throw, but if that
       // ever changes the user must see a retryable error rather than a frozen
       // screen.
-      setFormError("Couldn't set your password. Check your connection and try again.");
+      if (!hasLeft())
+        setFormError("Couldn't set your password. Check your connection and try again.");
     } finally {
       // Both flags, on EVERY path — including a throw. setIsSaving used to sit
       // after the await, so a rejected promise left the button disabled for

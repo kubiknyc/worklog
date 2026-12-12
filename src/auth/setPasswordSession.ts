@@ -51,7 +51,7 @@ export interface ApplyGuard {
   readonly isWorkAtRisk: boolean;
   /** False once the user has left, or has opened a newer link. */
   isWanted(): boolean;
-  /** True once the user has left and nothing else is being opened. */
+  /** True once the user has left, whatever they have opened since. */
   isAbandoned(): boolean;
 }
 
@@ -96,6 +96,39 @@ async function currentSession(): Promise<Session | null | undefined> {
     }
   }
   return undefined;
+}
+
+/** How long a link waits for a sign-out before the user gets to try again. */
+export const SIGN_OUT_WAIT_MS = 15_000;
+
+/** Rejects when `promise` takes longer than `ms`; the work itself goes on. */
+export async function within(ms: number, promise: Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('timed out')), ms);
+  });
+  try {
+    await Promise.race([promise, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Sign-outs and link sign-ins under way. auth-js ends a sign-out by removing
+ * whatever session is stored BY THEN, so no link may be signed in before it's done.
+ */
+const authChanges = new Set<Promise<unknown>>();
+
+export function trackAuthChange<T>(change: Promise<T>): Promise<T> {
+  const forget = () => void authChanges.delete(change);
+  authChanges.add(change);
+  change.then(forget, forget);
+  return change;
+}
+
+async function authChangesDone(): Promise<void> {
+  while (authChanges.size > 0) await Promise.allSettled(authChanges);
 }
 
 /** Only a clear "no" from the server means the link is dead. */
@@ -167,6 +200,15 @@ export async function applyCheckedLink(
   link: CheckedLink,
   guard: ApplyGuard,
 ): Promise<ApplyLinkResult> {
+  try {
+    await within(SIGN_OUT_WAIT_MS, authChangesDone());
+  } catch {
+    return { kind: 'unavailable' };
+  }
+  return trackAuthChange(applyNow(link, guard));
+}
+
+async function applyNow(link: CheckedLink, guard: ApplyGuard): Promise<ApplyLinkResult> {
   const current = await currentSession();
   if (current === undefined) return { kind: 'unavailable' };
   if (current && current.user.id !== link.account.userId) {
@@ -179,17 +221,20 @@ export async function applyCheckedLink(
   let kind: 'invalid' | 'unavailable' = 'unavailable';
   try {
     // ponytail: setSession asks the server for the user before it stores anything,
-    // so someone signing in from another browser tab during that one request is
-    // overwritten. Needs a lock across tabs if that ever matters.
+    // so a sign-in that completes during that one request, in this app or in another
+    // browser tab, is overwritten. Needs one lock around every sign-in, shared
+    // across tabs, if that ever matters.
     const { data, error } = await supabase.auth.setSession({
       access_token: link.accessToken,
       refresh_token: link.refreshToken,
     });
     if (!error && data.user) {
       // The user left while that was under way, with nobody signed in: undo it, or
-      // they would find themselves in an account that has no password yet.
+      // they would find themselves in an account that has no password yet. Only this
+      // very session: they may have signed in to the account themselves since.
       if (!current && guard.isAbandoned()) {
-        if ((await currentSession())?.user.id === link.account.userId)
+        const stored = await currentSession();
+        if (stored && stored.access_token === data.session?.access_token)
           await supabase.auth.signOut({ scope: 'local' });
         return { kind: 'dropped' };
       }
