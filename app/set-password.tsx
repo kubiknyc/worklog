@@ -27,7 +27,7 @@
  * are applied — inside (auth) this screen would be yanked away mid-flow.
  * Requires a dev/production build (custom scheme links don't reach Expo Go).
  */
-import { useRouter } from 'expo-router';
+import { useNavigation, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useLinkingURL } from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
@@ -46,9 +46,12 @@ import {
   checkPasswordStrength,
   clearLink,
   displayableEmail,
-  hasUnsyncedWork,
+  getLinkPhase,
+  hasUnsentWork,
+  noteUser,
   openLink,
   rejectLink,
+  rememberFinishedLink,
   retryLink,
   switchAccount,
   takeAuthFragment,
@@ -70,7 +73,8 @@ const SWITCH_ERROR_COPY = {
 
 export default function SetPasswordScreen() {
   const router = useRouter();
-  const { signOut } = useAuth();
+  const navigation = useNavigation();
+  const { signOut, userId } = useAuth();
   // Not useURL(): it starts null and only hears LATER url events, so when the
   // app is already running it misses the link that opened this screen and
   // returns the stale launch URL instead.
@@ -87,7 +91,12 @@ export default function SetPasswordScreen() {
   const stashedRef = useRef<string | null | undefined>(undefined);
   if (stashedRef.current === undefined) stashedRef.current = takeAuthFragment();
   const stashedFragment = stashedRef.current;
-  const linkUrl = stashedFragment ? `worklog://set-password#${stashedFragment}` : url;
+  // Only until another link arrives while this screen stays open.
+  const firstUrlRef = useRef(url);
+  const linkUrl =
+    stashedFragment && url === firstUrlRef.current
+      ? `worklog://set-password#${stashedFragment}`
+      : url;
 
   const phase = useLinkPhase();
   const [password, setPassword] = useState('');
@@ -96,7 +105,22 @@ export default function SetPasswordScreen() {
   const [formError, setFormError] = useState<string | null>(null);
   const savingRef = useRef(false);
 
+  // Going back, by swipe or button, is leaving. Not on unmount: the rebuild that
+  // a sign-in causes unmounts this screen too, and must find the link again.
+  useEffect(() => navigation.addListener('beforeRemove', clearLink), [navigation]);
+  useEffect(() => {
+    if (noteUser(userId)) router.replace('/');
+  }, [userId, router]);
+  useEffect(() => {
+    // A check that finished while the app was being rebuilt had no queue to count.
+    if (getLinkPhase().kind === 'blocked') void retryLink();
+  }, []);
   useEffect(() => openLink(linkUrl), [linkUrl]);
+  useEffect(() => {
+    if (phase.kind !== 'finished') return;
+    clearLink();
+    router.replace('/');
+  }, [phase.kind, router]);
 
   /** Leave for good. Cleared first, or app/index.tsx would come straight back. */
   const leave = (href: '/' | '/(auth)/login') => {
@@ -110,7 +134,7 @@ export default function SetPasswordScreen() {
   const [isAskingNotMine, setIsAskingNotMine] = useState(false);
   const [isLeaving, setIsLeaving] = useState(false);
   const onNotMine = async () => {
-    const isWorkAtRisk = await hasUnsyncedWork();
+    const isWorkAtRisk = await hasUnsentWork();
     setNotMineMessage(
       `You'll be signed out of ${accountEmail ?? 'this account'}. If it is your account, go back and choose a password instead. This link may not work again, so you could need a new one to get in.${
         isWorkAtRisk ? " Work on this device that hasn't been sent yet could be lost." : ''
@@ -136,7 +160,7 @@ export default function SetPasswordScreen() {
     // before React has flushed setIsSaving(true), and a double PUT 401s the
     // second call — surfacing "this link is no longer valid" over a save that
     // actually succeeded.
-    if (savingRef.current || !account) return;
+    if (savingRef.current || phase.kind !== 'ready') return;
     savingRef.current = true;
     setFormError(null);
     try {
@@ -149,9 +173,10 @@ export default function SetPasswordScreen() {
         return;
       }
       setIsSaving(true);
-      const result = await updateAuthPassword(password, account.userId);
+      const result = await updateAuthPassword(password, phase.account.userId);
       switch (result.kind) {
         case 'ok':
+          void rememberFinishedLink(phase.sessionId);
           // Through app/index.tsx, not straight to the tabs — it's the single
           // place that gates on the welcome-seen flag.
           leave('/');
@@ -232,7 +257,7 @@ export default function SetPasswordScreen() {
         {/* 'waiting' needs its own escape: a link that arrives without a
             parseable fragment (already-consumed one-shot token, a stale warm
             start) would otherwise pin the user here with nothing to tap. */}
-        {phase.kind === 'idle' || phase.kind === 'checking' ? (
+        {phase.kind === 'idle' || phase.kind === 'checking' || phase.kind === 'finished' ? (
           <>
             <Text style={[styles.copy, { color: colors.muted, fontFamily: fonts.ui.regular }]}>
               {isLeaving
@@ -242,6 +267,7 @@ export default function SetPasswordScreen() {
                   : 'Open the link from your email on this phone to set your password.'}
             </Text>
             <Pressable
+              testID="set-password-sign-in"
               accessibilityRole="button"
               onPress={() => leave('/(auth)/login')}
               style={({ pressed }) => [
@@ -263,12 +289,15 @@ export default function SetPasswordScreen() {
           <>
             <Text
               testID="set-password-error"
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
               style={[styles.copy, { color: colors.muted, fontFamily: fonts.ui.regular }]}
             >
               {phase.message} Request a new reset link from the sign-in screen, or ask your
               superintendent for a fresh invite.
             </Text>
             <Pressable
+              testID="set-password-sign-in"
               accessibilityRole="button"
               onPress={() => leave('/(auth)/login')}
               style={({ pressed }) => [
@@ -308,14 +337,14 @@ export default function SetPasswordScreen() {
         {phase.kind === 'blocked' ? (
           <>
             <Text testID="set-password-blocked" style={copyStyle}>
-              {otherAccountLine} We can&apos;t open it yet, because this device may still have work
-              from your account that hasn&apos;t been sent. Switching accounts now would delete that
-              work.
+              {userId
+                ? `${otherAccountLine} We can't open it yet, because this device may still have work from your account that hasn't been sent. Switching accounts now would delete that work.`
+                : "We can't open this link yet. Work from another account may still be waiting on this phone, and opening the link would delete it. Sign in to that account and let it send first."}
             </Text>
             <Text style={copyStyle}>
-              When everything has been sent, or you&apos;ve removed what can&apos;t be, tap Try
-              again. If you tap Cancel or WorkLog closes before then, you may need to ask for a new
-              link.
+              {userId
+                ? "When everything has been sent, or you've removed what can't be, tap Try again. If you tap Cancel or WorkLog closes before then, you may need to ask for a new link."
+                : 'Then open the link from your email again. It may not work a second time, so you may need to ask for a new one.'}
             </Text>
             <PrimaryButton
               testID="set-password-retry"
@@ -323,16 +352,22 @@ export default function SetPasswordScreen() {
               busy={phase.isBusy}
               onPress={() => void retryLink()}
             />
-            <SecondaryButton
-              testID="set-password-unsent"
-              label="See unsent work"
-              disabled={phase.isBusy}
-              onPress={() => router.push('/settings/sync')}
-            />
+            {userId ? (
+              <SecondaryButton
+                testID="set-password-unsent"
+                label="See unsent work"
+                onPress={() => router.push('/settings/sync')}
+              />
+            ) : (
+              <SecondaryButton
+                testID="set-password-sign-in"
+                label="Go to sign in"
+                onPress={() => leave('/(auth)/login')}
+              />
+            )}
             <SecondaryButton
               testID="set-password-cancel"
               label="Cancel"
-              disabled={phase.isBusy}
               onPress={() => leave('/')}
             />
           </>
@@ -363,12 +398,7 @@ export default function SetPasswordScreen() {
                 {SWITCH_ERROR_COPY[phase.error]}
               </Text>
             ) : null}
-            <PrimaryButton
-              testID="set-password-cancel"
-              label="Cancel"
-              disabled={phase.isBusy}
-              onPress={() => leave('/')}
-            />
+            <PrimaryButton testID="set-password-cancel" label="Cancel" onPress={() => leave('/')} />
             <SecondaryButton
               testID="set-password-continue"
               label="Sign out and continue"
@@ -431,6 +461,8 @@ export default function SetPasswordScreen() {
             {formError ? (
               <Text
                 testID="set-password-error"
+                accessibilityRole="alert"
+                accessibilityLiveRegion="polite"
                 style={[styles.error, { color: errorColor, fontFamily: fonts.ui.medium }]}
               >
                 {formError}

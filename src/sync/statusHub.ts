@@ -10,7 +10,7 @@
  * exported so tests get isolated instances; the app uses the singleton.
  */
 import { IDLE_SYNC_STATE } from './engineApi';
-import type { SyncEngineApi, SyncState } from './engineApi';
+import type { SyncEngineApi, SyncState, UnsentReader, UnsentWork } from './engineApi';
 import type { QueueCounter } from './types';
 
 /**
@@ -31,19 +31,19 @@ export interface SyncStatusHub {
    * Swap the counts producer. Bumps the epoch (discarding any in-flight
    * count), resets published state to idle (notifying subscribers so a
    * sign-out/fallback is visible immediately), then refreshes if non-null.
+   * Pass a null `readUnsent` when the counter can't see the whole queue.
    */
-  setCounter(counter: QueueCounter | null): void;
+  setCounter(counter: QueueCounter | null, readUnsent?: null): void;
   /** Recount and publish. Serialized + coalesced; never rejects. No-ops while an engine is attached. */
   refresh(): Promise<void>;
   /**
-   * True once a real counts producer is wired in — a `setCounter(counter)`
-   * with a non-null counter, or an attached engine. False both before the
-   * first producer is installed (cold start) and after a `setCounter(null)` /
-   * engine detach (sign-out, fallback) — the caller cannot tell those apart
-   * from `getState()` alone, since both publish the same idle `pending: 0`.
-   * Zero IO: reads hub-internal flags only.
+   * The work a change of account would delete, counted NOW in the queue itself.
+   * Guards must use this, never the published counts (spec A5): those are 0
+   * before anything has counted, and an attached engine keeps its last figures
+   * through a pull and after a failed read. Null means nobody can say, so
+   * assume there is some.
    */
-  hasProducer(): boolean;
+  readUnsent(): Promise<UnsentWork | null>;
   /**
    * M3: swap the producer to the sync engine. Bumps the epoch (discarding any
    * in-flight `setCounter` count and superseding a later-resolving stale
@@ -51,9 +51,12 @@ export interface SyncStatusHub {
    * immediately, then mirrors every subsequent engine publish verbatim
    * (`countError` is always false — the engine has no COUNT query to fail).
    * Returns a detach function: unsubscribes from the engine and resets
-   * published state to idle.
+   * published state to idle. `readUnsent` reads the engine's queue directly.
    */
-  attachEngine(engine: Pick<SyncEngineApi, 'getState' | 'subscribe'>): () => void;
+  attachEngine(
+    engine: Pick<SyncEngineApi, 'getState' | 'subscribe'>,
+    readUnsent?: UnsentReader,
+  ): () => void;
 }
 
 const IDLE_HUB_STATE: HubSyncState = { ...IDLE_SYNC_STATE, countError: false };
@@ -66,6 +69,7 @@ export function createSyncStatusHub(): SyncStatusHub {
   let dirty = false;
   let warned = false;
   let attached = false;
+  let unsentReader: UnsentReader | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: HubSyncState): void {
@@ -137,25 +141,40 @@ export function createSyncStatusHub(): SyncStatusHub {
 
   return {
     getState: () => state,
-    hasProducer: () => counter !== null || attached,
+    async readUnsent() {
+      try {
+        return unsentReader ? await unsentReader() : null;
+      } catch (error: unknown) {
+        console.warn('[sync] Could not read the queue', error);
+        return null;
+      }
+    },
     subscribe(fn) {
       listeners.add(fn);
       return () => {
         listeners.delete(fn);
       };
     },
-    setCounter(next) {
+    setCounter(next, readUnsent) {
       epoch += 1;
       counter = next;
+      unsentReader =
+        next && readUnsent !== null
+          ? async () => {
+              const { pending, parked } = await next();
+              return { count: pending + parked, ownerUserId: null };
+            }
+          : null;
       warned = false;
       publish(IDLE_HUB_STATE);
       if (next) void refresh();
     },
     refresh,
-    attachEngine(engine) {
+    attachEngine(engine, readUnsent) {
       epoch += 1; // discard any in-flight/stale counter run — the engine owns state now
       counter = null;
       attached = true;
+      unsentReader = readUnsent ?? null;
       publish({ ...engine.getState(), countError: false });
       const unsubscribe = engine.subscribe((next) => {
         publish({ ...next, countError: false });
@@ -166,6 +185,7 @@ export function createSyncStatusHub(): SyncStatusHub {
         detached = true;
         unsubscribe();
         attached = false;
+        unsentReader = null;
         publish(IDLE_HUB_STATE);
       };
     },
@@ -174,29 +194,3 @@ export function createSyncStatusHub(): SyncStatusHub {
 
 /** App-wide instance — installed by RepositoryProvider, read by useSyncStatus. */
 export const syncStatusHub: SyncStatusHub = createSyncStatusHub();
-
-/**
- * Trustworthy pending-mutation read for guards that must never act on a
- * possibly-uninitialized hub snapshot — e.g. the set-password queue-loss
- * guard (spec A5, app/set-password.tsx). `getState().pending` alone cannot
- * be trusted: the hub's idle state publishes `pending: 0` both genuinely
- * (nothing queued) and transiently (no producer installed yet on a cold
- * start, or `setCounter`'s idle reset before the first real recount lands).
- * A guard reading the raw idle `0` on a cold start via someone else's
- * confirm link would let a queue-wiping session swap through.
- *
- * Forces a fresh count via `refresh()` (a no-op while an engine is attached,
- * since the engine's own state is already live), then fails CLOSED — returns
- * `null`, meaning "do not trust this, treat it as if work is queued" — when
- * no producer is installed yet or the fresh count errored (`countError`).
- * Only returns a real number once a producer is installed AND the count is
- * known-good.
- */
-export async function readFreshPendingCount(
-  hub: Pick<SyncStatusHub, 'hasProducer' | 'refresh' | 'getState'>,
-): Promise<number | null> {
-  if (!hub.hasProducer()) return null;
-  await hub.refresh();
-  const state = hub.getState();
-  return state.countError ? null : state.pending;
-}

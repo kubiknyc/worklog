@@ -5,7 +5,7 @@
  * the Stack comes back at app/index.tsx. The link has to survive that.
  */
 import { act, fireEvent, screen } from '@testing-library/react-native';
-import { Stack } from 'expo-router';
+import { router, Stack } from 'expo-router';
 import { renderRouter } from 'expo-router/testing-library';
 import { useSyncExternalStore } from 'react';
 import { Text } from 'react-native';
@@ -14,7 +14,7 @@ import Index from '../../app/index';
 import SetPasswordScreen from '../../app/set-password';
 import { RepositoryProvider } from '../data/RepositoryProvider';
 import { ThemeProvider } from '../theme';
-import { clearLink } from './linkFlow';
+import { clearLink, getLinkPhase } from './linkFlow';
 
 type User = { id: string; email: string };
 const PAT: User = { id: 'u-pat', email: 'pat@example.com' };
@@ -37,6 +37,7 @@ jest.mock('expo-linking', () => ({
 jest.mock('../supabase/client', () => ({
   supabase: {
     auth: {
+      signOut: async () => ({ error: null }),
       getSession: async () => ({
         data: { session: mockStored && { access_token: 'at-old', user: mockStored } },
         error: null,
@@ -96,7 +97,7 @@ jest.mock('../data/platformRepo', () => ({
       start: () => {},
       stop: () => {},
     };
-    return { repo: {}, engine };
+    return { repo: {}, engine, readUnsent: async () => ({ count: 0, ownerUserId: userId }) };
   },
 }));
 
@@ -109,7 +110,7 @@ const settle = async () => {
   }
 };
 
-async function openApp(user: User | null) {
+async function openApp(user: User | null, initialUrl = '/set-password') {
   mockStored = user;
   mockShown = user;
   renderRouter(
@@ -123,10 +124,11 @@ async function openApp(user: User | null) {
       ),
       index: Index,
       'set-password': SetPasswordScreen,
+      'settings/sync': () => <Text>QUEUE</Text>,
       '(auth)/login': () => <Text>LOGIN</Text>,
       '(tabs)/index': () => <Text>TODAY</Text>,
     },
-    { initialUrl: '/set-password' },
+    { initialUrl },
   );
   await settle();
 }
@@ -178,6 +180,34 @@ it('cold start: the question survives the signed-in user loading in mid-check', 
   await settle();
   expect(screen.getByTestId('set-password-continue')).toBeTruthy();
   expect(mockStored).toBe(PAT);
+});
+
+it('cold start: an answer that comes mid-rebuild, when nothing can be counted, is not stuck', async () => {
+  let finish!: () => void;
+  mockExchangeGate = new Promise((r) => (finish = r));
+  await openApp(null);
+  mockStored = PAT;
+  act(() => mockShow(PAT));
+  await act(async () => finish());
+  await settle();
+  expect(screen.getByTestId('set-password-continue')).toBeTruthy();
+});
+
+it('going back forgets the link; opening another screen on top does not', async () => {
+  await openApp(PAT, '/');
+  expect(screen.getByText('TODAY')).toBeTruthy();
+  act(() => router.push('/set-password'));
+  await settle();
+  act(() => router.push('/settings/sync'));
+  await settle();
+  expect(getLinkPhase().kind).toBe('otherAccount');
+  act(() => router.back());
+  await settle();
+  expect(screen.getByTestId('set-password-continue')).toBeTruthy();
+  act(() => router.back());
+  await settle();
+  expect(screen.getByText('TODAY')).toBeTruthy();
+  expect(getLinkPhase()).toEqual({ kind: 'idle' });
 });
 
 it('Not my account ends on the sign-in screen, not back on the form', async () => {

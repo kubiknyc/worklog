@@ -13,6 +13,7 @@
 import { openDb } from '../db/open.native';
 import { first, run, tx, type Db } from '../db/rows.native';
 import { createSyncEngine } from '../sync/engine.native';
+import type { UnsentWork } from '../sync/engineApi';
 import { createMutationStore } from '../sync/store.native';
 import { supabase } from '../supabase/client';
 import { fillWeather } from './weatherFill';
@@ -74,6 +75,23 @@ export function shouldWipeLocalData(
   return sessionUserId !== null && ownerUserId !== null && ownerUserId !== sessionUserId;
 }
 
+async function readOwner(db: Db): Promise<string | null> {
+  const row = await first<{ value: string }>(db, `SELECT value FROM sync_meta WHERE key = ?`, [
+    OWNER_META_KEY,
+  ]);
+  return row?.value ?? null;
+}
+
+/**
+ * What the wipe below would cost if someone else signed in: for guards that have
+ * to ask BEFORE a session is applied. Rejects rather than guess.
+ */
+async function readUnsent(db: Db): Promise<UnsentWork> {
+  const row = await first<{ n: number }>(db, `SELECT COUNT(*) AS n FROM sync_mutations`);
+  if (!row) throw new Error('sync_mutations could not be counted');
+  return { count: row.n, ownerUserId: await readOwner(db) };
+}
+
 /**
  * Cross-user cache guard, run once per hydration before any local write path is
  * reachable — mandatory now that WorkLog writes local rows + queues mutations.
@@ -94,10 +112,7 @@ export async function reconcileDbOwnership(db: Db): Promise<void> {
   }
   if (sessionUserId === null) return;
 
-  const ownerRow = await first<{ value: string }>(db, `SELECT value FROM sync_meta WHERE key = ?`, [
-    OWNER_META_KEY,
-  ]);
-  if (shouldWipeLocalData(ownerRow?.value ?? null, sessionUserId)) {
+  if (shouldWipeLocalData(await readOwner(db), sessionUserId)) {
     await tx(db, async () => {
       for (const table of LOCAL_DATA_TABLES) {
         await run(db, `DELETE FROM ${table}`);
@@ -150,5 +165,5 @@ export async function createPlatformRepository(
       }
     },
   );
-  return { repo, engine };
+  return { repo, engine, readUnsent: () => readUnsent(db) };
 }

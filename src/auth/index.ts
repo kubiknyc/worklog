@@ -26,9 +26,11 @@ export { displayableEmail } from './linkAccount';
 export {
   clearLink,
   getLinkPhase,
-  hasUnsyncedWork,
+  hasUnsentWork,
+  noteUser,
   openLink,
   rejectLink,
+  rememberFinishedLink,
   retryLink,
   switchAccount,
   useLinkPhase,

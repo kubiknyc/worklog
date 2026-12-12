@@ -9,6 +9,8 @@
  */
 import { AuthClient } from '@supabase/supabase-js';
 
+import type { ApplyGuard } from './setPasswordSession';
+
 const mockKeychain = new Map<string, string>();
 jest.mock('expo-secure-store', () => ({
   getItemAsync: async (k: string) => mockKeychain.get(k) ?? null,
@@ -20,8 +22,18 @@ process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY = 'anon';
 
 // Loaded here, not imported: the client reads the two values above as it loads.
 const { supabase } = jest.requireActual<typeof import('../supabase/client')>('../supabase/client');
-const { applyAuthTokens, applyCheckedLink, updateAuthPassword } =
+const { applyCheckedLink, checkLink, updateAuthPassword } =
   jest.requireActual<typeof import('./setPasswordSession')>('./setPasswordSession');
+
+const ALLOW: ApplyGuard = {
+  isWorkAtRisk: false,
+  isWanted: () => true,
+  isAbandoned: () => false,
+};
+async function applyAuthTokens(access: string, refresh: string, guard = ALLOW) {
+  const result = await checkLink(access, refresh, 'invite');
+  return result.kind === 'checked' ? applyCheckedLink(result.link, guard) : result;
+}
 
 interface ServerSession {
   readonly id: string;
@@ -113,8 +125,8 @@ afterAll(() => supabase.auth.stopAutoRefresh());
 const NEW_PASSWORD = 'correct-horse-42';
 const accountOf = (id: string) => ({ userId: id, email: `${id}@example.com` });
 const whoIsSignedIn = async () => (await supabase.auth.getSession()).data.session?.user.id ?? null;
-const open = (s: ServerSession, secondsLeft?: number) =>
-  applyAuthTokens(accessFor(s, secondsLeft), s.tokens[0], 'invite');
+const open = (s: ServerSession, guard?: ApplyGuard) =>
+  applyAuthTokens(accessFor(s), s.tokens[0], guard);
 
 /** Signs `user` in on this device, in a session of their own. */
 async function signIn(user: string): Promise<ServerSession> {
@@ -131,7 +143,6 @@ describe('a link whose two tokens belong to different accounts', () => {
       const result = await applyAuthTokens(
         accessFor(startSession('a'), secondsLeft),
         startSession('b').tokens[0],
-        'invite',
       );
       expect(result).toEqual({ kind: 'applied', account: accountOf('b') });
 
@@ -144,14 +155,10 @@ describe('a link whose two tokens belong to different accounts', () => {
 
   it("raises the question when it claims to be the signed-in user's", async () => {
     await signIn('a');
-    const result = await applyAuthTokens(
-      accessFor(startSession('a')),
-      startSession('b').tokens[0],
-      'invite',
-    );
+    const result = await applyAuthTokens(accessFor(startSession('a')), startSession('b').tokens[0]);
     expect(result).toMatchObject({
       kind: 'otherAccount',
-      link: { account: accountOf('b') },
+      currentUserId: 'a',
       currentEmail: 'a@example.com',
     });
     expect(await whoIsSignedIn()).toBe('a');
@@ -160,8 +167,9 @@ describe('a link whose two tokens belong to different accounts', () => {
 
 describe("someone else's link", () => {
   const ask = async (link: ServerSession) => {
-    const result = await open(link);
-    if (result.kind !== 'otherAccount') throw new Error(`expected a question, got ${result.kind}`);
+    const result = await checkLink(accessFor(link), link.tokens[0], 'invite');
+    if (result.kind !== 'checked') throw new Error(`expected a link, got ${result.kind}`);
+    expect((await applyCheckedLink(result.link, ALLOW)).kind).toBe('otherAccount');
     return result.link;
   };
 
@@ -171,13 +179,16 @@ describe("someone else's link", () => {
     await supabase.auth.signOut();
     const later = Date.now() + 2 * 3600_000;
     jest.spyOn(Date, 'now').mockImplementation(() => later);
-    expect(await applyCheckedLink(checked)).toEqual({ kind: 'applied', account: accountOf('b') });
+    expect(await applyCheckedLink(checked, ALLOW)).toEqual({
+      kind: 'applied',
+      account: accountOf('b'),
+    });
     expect(await whoIsSignedIn()).toBe('b');
   });
 
   it('asks again when the sign-out did not take', async () => {
     await signIn('a');
-    expect((await applyCheckedLink(await ask(startSession('b')))).kind).toBe('otherAccount');
+    expect((await applyCheckedLink(await ask(startSession('b')), ALLOW)).kind).toBe('otherAccount');
     expect(await whoIsSignedIn()).toBe('a');
   });
 
@@ -220,6 +231,26 @@ it('a new link for the signed-in user replaces their session', async () => {
   const link = startSession('a');
   expect(await open(link)).toEqual({ kind: 'applied', account: accountOf('a') });
   expect(link.tokens).toContain((await supabase.auth.getSession()).data.session?.refresh_token);
+});
+
+describe('a link the user has walked away from', () => {
+  it('is not signed in', async () => {
+    const guard = { ...ALLOW, isWanted: () => false };
+    expect(await open(startSession('b'), guard)).toEqual({ kind: 'dropped' });
+    expect(await whoIsSignedIn()).toBeNull();
+  });
+
+  it('is signed out again when it was already on its way in', async () => {
+    const guard = { ...ALLOW, isAbandoned: () => true };
+    expect(await open(startSession('b'), guard)).toEqual({ kind: 'dropped' });
+    expect(await whoIsSignedIn()).toBeNull();
+  });
+});
+
+it('a link that would cost another account its unsent work is not signed in', async () => {
+  const guard = { ...ALLOW, isWorkAtRisk: true };
+  expect(await open(startSession('b'), guard)).toEqual({ kind: 'blocked' });
+  expect(await whoIsSignedIn()).toBeNull();
 });
 
 it('checking links leaves no listeners behind', async () => {

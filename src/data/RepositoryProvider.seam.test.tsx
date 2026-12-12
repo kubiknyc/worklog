@@ -16,6 +16,7 @@
 import { render, screen, waitFor } from '@testing-library/react-native';
 import { Text } from 'react-native';
 
+import { IDLE_SYNC_STATE } from '../sync/engineApi';
 import { syncStatusHub } from '../sync/statusHub';
 import { clearHeldWrites, countHeldWrites, sendLatest } from './onlineOutbox';
 import {
@@ -119,6 +120,34 @@ describe('a seam that supplies nothing on first render (native shape)', () => {
   });
 });
 
+describe('with nobody signed in', () => {
+  // Without a reader every email link opened on a signed-out device is held back.
+  it('native: the device queue can still be read', async () => {
+    const work = { count: 0, ownerUserId: 'user-A' };
+    const engine = { getState: () => IDLE_SYNC_STATE, subscribe: () => () => {} };
+    mockCreate.mockResolvedValueOnce({
+      repo: nativeRepo,
+      engine: { ...engine, start: () => {}, stop: () => {} },
+      readUnsent: async () => work,
+    } as never);
+    render(<Tree />);
+    await waitFor(() => expect(screen.getByText('repo:native')).toBeTruthy());
+
+    expect(mockCreate).toHaveBeenCalledWith(null);
+    expect(await syncStatusHub.readUnsent()).toEqual(work);
+  });
+
+  it('web: the held writes can still be counted after a sign-out', async () => {
+    mockInitial = webRepo;
+    mockUserId = 'user-A';
+    const { rerender } = render(<Tree />);
+    mockUserId = null;
+    rerender(<Tree />);
+
+    expect(await syncStatusHub.readUnsent()).toEqual({ count: 0, ownerUserId: null });
+  });
+});
+
 describe('an explicit repository override', () => {
   it('wins over the seam and skips the factory entirely', async () => {
     mockInitial = webRepo;
@@ -159,7 +188,7 @@ describe('offline-held writes on the online repo (MULT-56)', () => {
     mockInitial = webRepo;
     mockUserId = 'user-A';
     const { rerender } = render(<Tree />);
-    expect(syncStatusHub.hasProducer()).toBe(true);
+    expect(await syncStatusHub.readUnsent()).toEqual({ count: 0, ownerUserId: null });
 
     await sendLatest(heldNotes);
     await waitFor(() => expect(syncStatusHub.getState().pending).toBe(1));
@@ -178,7 +207,7 @@ describe('offline-held writes on the online repo (MULT-56)', () => {
 
     unmount();
 
-    expect(syncStatusHub.hasProducer()).toBe(false);
+    expect(await syncStatusHub.readUnsent()).toBeNull();
     expect((await countHeldWrites()).pending).toBe(0);
   });
 
@@ -191,6 +220,8 @@ describe('offline-held writes on the online repo (MULT-56)', () => {
 
     await sendLatest(heldNotes);
     await waitFor(() => expect(syncStatusHub.getState().pending).toBe(1));
+    // The device's own queue could not be opened, so nobody can say it is empty.
+    expect(await syncStatusHub.readUnsent()).toBeNull();
     warn.mockRestore();
   });
 

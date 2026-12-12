@@ -21,17 +21,15 @@
  * in src/auth/pendingAuthLink.ts — deliberately NOT a route param, which
  * would put a live access token in the query string, and so in browser
  * history and Referer, on the Expo web build. Handing the fragment over at
- * all matters: `router.replace` fires no deep-link event, and on a warm
- * start set-password's `useURL()` can return the stale launch URL — relying
- * on it re-reading the link would strand the user on the waiting state after
- * the one-shot token was already consumed here.
+ * all matters: `router.replace` fires no deep-link event, so set-password
+ * can't be relied on to see the link by itself.
  *
  * Deliberately a TOP-LEVEL route (see set-password.tsx for why). Requires a
  * dev/production build (custom scheme links don't reach Expo Go).
  */
 import { useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useURL } from 'expo-linking';
+import { useLinkingURL } from 'expo-linking';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -44,11 +42,12 @@ type Phase = { readonly kind: 'waiting' } | { readonly kind: 'invalid'; readonly
 
 export default function ConfirmScreen() {
   const router = useRouter();
-  const url = useURL();
+  // Not useURL(): on a warm start it misses the link that opened this screen.
+  const url = useLinkingURL();
   const { colors, fonts, radii } = useTheme();
 
   const [phase, setPhase] = useState<Phase>({ kind: 'waiting' });
-  // Forward the link once — useURL can re-emit the same URL.
+  // Forward the link once — useLinkingURL can re-emit the same URL.
   const forwardedRef = useRef(false);
 
   useEffect(() => {
@@ -116,6 +115,8 @@ export default function ConfirmScreen() {
           <>
             <Text
               testID="confirm-message"
+              accessibilityRole="alert"
+              accessibilityLiveRegion="polite"
               style={[styles.copy, { color: colors.muted, fontFamily: fonts.ui.regular }]}
             >
               {phase.message} Register again from the sign-in screen to get a fresh link.

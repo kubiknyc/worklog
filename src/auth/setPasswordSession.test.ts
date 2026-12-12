@@ -7,7 +7,19 @@
  */
 import { AuthRetryableFetchError } from '@supabase/supabase-js';
 
-import { applyAuthTokens, updateAuthPassword } from './setPasswordSession';
+import type { AuthLinkType } from './authLink';
+import { applyCheckedLink, checkLink, updateAuthPassword } from './setPasswordSession';
+
+/** Both steps, with nothing in the way. */
+async function applyAuthTokens(access: string, refresh: string, type: AuthLinkType) {
+  const result = await checkLink(access, refresh, type);
+  if (result.kind !== 'checked') return result;
+  return applyCheckedLink(result.link, {
+    isWorkAtRisk: false,
+    isWanted: () => true,
+    isAbandoned: () => false,
+  });
+}
 
 const mockSave = jest.fn();
 const mockSetSession = jest.fn();

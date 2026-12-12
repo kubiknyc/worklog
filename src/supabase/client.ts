@@ -37,8 +37,11 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   },
 });
 
+/** React Native on Android never gives up on a request by itself. */
+export const AUTH_REQUEST_TIMEOUT_MS = 15_000;
+
 export interface AuthReply {
-  /** HTTP status, or 0 when there was no readable answer (offline, a login wall). */
+  /** HTTP status, or 0 when there was no readable answer (offline, a login wall, too slow). */
   readonly status: number;
   readonly body: unknown;
 }
@@ -56,6 +59,8 @@ export const authRequest = async (
   body: object,
   accessToken?: string,
 ): Promise<AuthReply> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), AUTH_REQUEST_TIMEOUT_MS);
   try {
     const response = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/${path}`, {
       method,
@@ -66,11 +71,14 @@ export const authRequest = async (
         'X-Supabase-Api-Version': '2024-01-01', // as auth-js sends
       },
       body: JSON.stringify(body),
+      signal: controller.signal,
     });
     const answer: unknown = await response.json();
     return { status: response.status, body: answer };
   } catch {
     return { status: 0, body: null };
+  } finally {
+    clearTimeout(timer);
   }
 };
 

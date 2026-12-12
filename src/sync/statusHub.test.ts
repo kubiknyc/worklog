@@ -3,7 +3,7 @@
  * package.json. Tests run against isolated `createSyncStatusHub()` instances
  * (never the app singleton) so cases cannot leak into each other.
  */
-import { createSyncStatusHub, readFreshPendingCount } from './statusHub';
+import { createSyncStatusHub } from './statusHub';
 import { IDLE_SYNC_STATE } from './engineApi';
 import type { SyncState } from './engineApi';
 import type { QueueCounts, QueueCounter } from './types';
@@ -419,11 +419,10 @@ describe('createSyncStatusHub — attachEngine', () => {
   });
 });
 
-// readFreshPendingCount is the trustworthy read the set-password queue-loss
-// guard (spec A5) relies on instead of the hub's raw, possibly-uninitialized
-// getState().pending. Reproduces the review finding: a cold start via
+// readUnsent is the trustworthy read the set-password queue-loss guard (spec A5)
+// relies on instead of the hub's published counts. Reproduces the review finding: a cold start via
 // someone else's confirm link must not read the idle 0 as "nothing queued".
-describe('readFreshPendingCount', () => {
+describe('readUnsent', () => {
   let warnSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -437,7 +436,7 @@ describe('readFreshPendingCount', () => {
   test('no counter installed yet ⇒ null (fail closed / treat as blocked)', async () => {
     const hub = createSyncStatusHub();
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
     expect(result).toBeNull();
   });
@@ -448,7 +447,7 @@ describe('readFreshPendingCount', () => {
       throw new Error('db locked');
     });
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
     expect(result).toBeNull();
   });
@@ -457,18 +456,18 @@ describe('readFreshPendingCount', () => {
     const hub = createSyncStatusHub();
     hub.setCounter(async () => counts(3));
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
-    expect(result).toBe(3);
+    expect(result).toEqual({ count: 3, ownerUserId: null });
   });
 
   test('fresh count 0 ⇒ returns 0 (caller proceeds)', async () => {
     const hub = createSyncStatusHub();
     hub.setCounter(async () => counts(0));
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
-    expect(result).toBe(0);
+    expect(result).toEqual({ count: 0, ownerUserId: null });
   });
 
   test('forces a real recount rather than trusting a stale idle snapshot', async () => {
@@ -481,22 +480,52 @@ describe('readFreshPendingCount', () => {
     });
     // The setCounter-triggered install refresh is still in flight; getState()
     // would read the idle 0 here. Resolve it, then confirm the SECOND call
-    // (from readFreshPendingCount's own refresh()) is a fresh recount.
+    // (from readUnsent) is a fresh recount.
     gate.resolve(counts(0));
     await flush();
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
     expect(calls).toBe(2);
-    expect(result).toBe(7);
+    expect(result).toEqual({ count: 7, ownerUserId: null });
   });
 
-  test('an attached engine (no counter, no countError) reads through as trustworthy', () => {
+  test('failed changes count too', async () => {
     const hub = createSyncStatusHub();
-    const engine = fakeEngine({ ...IDLE_SYNC_STATE, pending: 5 });
-    hub.attachEngine(engine);
+    hub.setCounter(async () => counts(1, 2));
 
-    return expect(readFreshPendingCount(hub)).resolves.toBe(5);
+    expect(await hub.readUnsent()).toEqual({ count: 3, ownerUserId: null });
+  });
+
+  test('a counter known not to see the whole queue ⇒ null', async () => {
+    const hub = createSyncStatusHub();
+    hub.setCounter(async () => counts(0), null);
+
+    expect(await hub.readUnsent()).toBeNull();
+  });
+
+  test("an attached engine's published zero is not believed; the queue is read", async () => {
+    const hub = createSyncStatusHub();
+    hub.attachEngine(fakeEngine(IDLE_SYNC_STATE), async () => ({ count: 1, ownerUserId: 'a' }));
+
+    expect(hub.getState().pending).toBe(0);
+    expect(await hub.readUnsent()).toEqual({ count: 1, ownerUserId: 'a' });
+  });
+
+  test('an attached engine whose queue cannot be read ⇒ null', async () => {
+    const hub = createSyncStatusHub();
+    hub.attachEngine(fakeEngine(IDLE_SYNC_STATE), async () => {
+      throw new Error('database is locked');
+    });
+
+    expect(await hub.readUnsent()).toBeNull();
+  });
+
+  test('an attached engine with no way to read its queue ⇒ null', async () => {
+    const hub = createSyncStatusHub();
+    hub.attachEngine(fakeEngine({ ...IDLE_SYNC_STATE, pending: 5 }));
+
+    expect(await hub.readUnsent()).toBeNull();
   });
 
   test('after detaching an engine, reads null again (no producer)', async () => {
@@ -505,7 +534,7 @@ describe('readFreshPendingCount', () => {
     const detach = hub.attachEngine(engine);
     detach();
 
-    const result = await readFreshPendingCount(hub);
+    const result = await hub.readUnsent();
 
     expect(result).toBeNull();
   });

@@ -29,21 +29,46 @@ export interface CheckedLink {
   readonly account: Account;
 }
 
-export type ApplyAuthTokensResult =
-  /** Signed in to `account`. */
-  | { readonly kind: 'applied'; readonly account: Account }
+/** Signed in to `account`. */
+interface Applied {
+  readonly kind: 'applied';
+  readonly account: Account;
+}
+
+export type CheckLinkResult =
+  /** Not applied yet: pass it to applyCheckedLink. */
+  | { readonly kind: 'checked'; readonly link: CheckedLink }
+  /** It already was the session on this device. */
+  | Applied
   /** The server refused the link: expired or already used. */
   | { readonly kind: 'invalid' }
   /** Offline, or the server couldn't answer. Nothing applied; worth retrying. */
-  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'unavailable' };
+
+/** What only the caller knows, asked at the last moment before signing in. */
+export interface ApplyGuard {
+  /** Signing in to this account would delete unsent work of another one. */
+  readonly isWorkAtRisk: boolean;
+  /** False once the user has left, or has opened a newer link. */
+  isWanted(): boolean;
+  /** True once the user has left and nothing else is being opened. */
+  isAbandoned(): boolean;
+}
+
+export type ApplyLinkResult =
+  | Exclude<CheckLinkResult, { kind: 'checked' }>
+  /** Nobody is signed in, but `isWorkAtRisk`. Nothing applied. */
+  | { readonly kind: 'blocked' }
+  /** No longer wanted. Nothing applied. */
+  | { readonly kind: 'dropped' }
   /**
    * Someone else is signed in. Nothing applied: the caller must get an explicit
-   * choice, sign out, then pass `link` to applyCheckedLink. That looks again, so
-   * a sign-out that didn't take lands here a second time.
+   * choice, sign out, then come back to applyCheckedLink. That looks again, so a
+   * sign-out that didn't take lands here a second time.
    */
   | {
       readonly kind: 'otherAccount';
-      readonly link: CheckedLink;
+      readonly currentUserId: string;
       readonly currentEmail: string | null;
     };
 
@@ -102,21 +127,20 @@ function readSession(body: unknown, linkType: AuthLinkType): CheckedLink | null 
 }
 
 /**
- * Open a link that carries a session. Every such link goes through here, so this
- * is where one is stopped from replacing someone else's session: anyone can send
- * a link holding their OWN tokens, and whatever the user entered next would land
- * in the sender's account.
+ * Find out whose a link is, without signing in. Anyone can send a link holding
+ * their OWN tokens, and whatever the user entered next would land in the sender's
+ * account, so every link goes through here and then applyCheckedLink.
  *
  * Nothing in the link says reliably whose it is. Its two tokens can belong to
  * different accounts, and `setSession` would sign in the first and become the
  * second at its next refresh. So the refresh token is exchanged first, outside the
  * app's session; the answer names its owner and is a matching pair.
  */
-export async function applyAuthTokens(
+export async function checkLink(
   accessToken: string,
   refreshToken: string,
   linkType: AuthLinkType,
-): Promise<ApplyAuthTokensResult> {
+): Promise<CheckLinkResult> {
   const current = await currentSession();
   if (current === undefined) return { kind: 'unavailable' };
   // This link is already the session on this device (a page reload, the same link
@@ -132,28 +156,45 @@ export async function applyAuthTokens(
     refresh_token: refreshToken,
   });
   const link = status === 200 ? readSession(body, linkType) : null;
-  return link ? applyCheckedLink(link) : { kind: failureKind(status) };
+  return link ? { kind: 'checked', link } : { kind: failureKind(status) };
 }
 
 /**
- * Make a checked link the device session, unless someone else is signed in.
- * Unsynced work is the caller's check (linkFlow.ts): it decides whether the user
- * may be asked at all, while this refuses the swap either way.
+ * Make a checked link the device session, unless someone else is signed in or
+ * `guard` says otherwise.
  */
-export async function applyCheckedLink(link: CheckedLink): Promise<ApplyAuthTokensResult> {
+export async function applyCheckedLink(
+  link: CheckedLink,
+  guard: ApplyGuard,
+): Promise<ApplyLinkResult> {
   const current = await currentSession();
   if (current === undefined) return { kind: 'unavailable' };
   if (current && current.user.id !== link.account.userId) {
-    return { kind: 'otherAccount', link, currentEmail: current.user.email ?? null };
+    const { id, email } = current.user;
+    return { kind: 'otherAccount', currentUserId: id, currentEmail: email ?? null };
   }
+  if (!current && guard.isWorkAtRisk) return { kind: 'blocked' };
+  if (!guard.isWanted()) return { kind: 'dropped' };
 
   let kind: 'invalid' | 'unavailable' = 'unavailable';
   try {
+    // ponytail: setSession asks the server for the user before it stores anything,
+    // so someone signing in from another browser tab during that one request is
+    // overwritten. Needs a lock across tabs if that ever matters.
     const { data, error } = await supabase.auth.setSession({
       access_token: link.accessToken,
       refresh_token: link.refreshToken,
     });
-    if (!error && data.user) return { kind: 'applied', account: accountOf(data.user) };
+    if (!error && data.user) {
+      // The user left while that was under way, with nobody signed in: undo it, or
+      // they would find themselves in an account that has no password yet.
+      if (!current && guard.isAbandoned()) {
+        if ((await currentSession())?.user.id === link.account.userId)
+          await supabase.auth.signOut({ scope: 'local' });
+        return { kind: 'dropped' };
+      }
+      return { kind: 'applied', account: accountOf(data.user) };
+    }
     if (error)
       kind = isAuthSessionMissingError(error)
         ? 'invalid'
