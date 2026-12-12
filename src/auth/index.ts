@@ -20,9 +20,16 @@ export type { PasswordChoiceResult } from './passwordChoice';
 export { stashAuthFragment, takeAuthFragment } from './pendingAuthLink';
 export { planConfirmLanding } from './confirmLanding';
 export type { ConfirmLandingAction } from './confirmLanding';
-export { applyAuthTokens, updateAuthPassword } from './setPasswordSession';
-export type {
-  ApplyAuthTokensResult,
-  PendingMutationCount,
-  UpdatePasswordResult,
-} from './setPasswordSession';
+export { updateAuthPassword } from './setPasswordSession';
+export type { UpdatePasswordResult } from './setPasswordSession';
+export { displayableEmail } from './linkAccount';
+export {
+  clearLink,
+  getLinkPhase,
+  hasUnsyncedWork,
+  openLink,
+  rejectLink,
+  retryLink,
+  switchAccount,
+  useLinkPhase,
+} from './linkFlow';

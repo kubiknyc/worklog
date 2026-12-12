@@ -11,8 +11,9 @@
  *   worklog://set-password#error=access_denied&error_description=...
  *
  * The client is configured with `detectSessionInUrl: false`, so this parses
- * the fragment explicitly; the caller feeds the result to
- * `supabase.auth.setSession`. Pure — unit-tested without any linking mocks.
+ * the fragment explicitly; the caller hands the result to `applyAuthTokens`
+ * (setPasswordSession.ts), never straight to `setSession`: nothing in a link
+ * proves whose it is. Pure — unit-tested without any linking mocks.
  */
 
 /** Which GoTrue action link produced the session. 'invite' and 'recovery'

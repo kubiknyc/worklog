@@ -25,7 +25,10 @@ path; every write goes through the sync queue in `src/sync/`.
   reason: a one-shot module-scoped hand-off of an auth-link fragment from
   `app/confirm.tsx` to `app/set-password.tsx` (never a route param — that
   would put a live access token in the query string). It is cleared on read,
-  so a token can only ever be consumed once.
+  so a token can only ever be consumed once. `src/auth/linkFlow.ts` holds where
+  that link has got to, because RepositoryProvider's hydration gate unmounts
+  every screen on each sign-in and sign-out; `app/index.tsx` returns to
+  `/set-password` while a link is open.
 - `src/db/` — SQLite schema plus the server-column parity snapshot.
 - `src/theme/` — `ThemeProvider` + `tokens.ts`; component tests must render
   inside the `ThemeProvider` wrapper.

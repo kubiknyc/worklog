@@ -37,6 +37,43 @@ export const supabase = createClient<Database>(supabaseUrl, supabaseAnonKey, {
   },
 });
 
+export interface AuthReply {
+  /** HTTP status, or 0 when there was no readable answer (offline, a login wall). */
+  readonly status: number;
+  readonly body: unknown;
+}
+
+/**
+ * One plain request to the auth server, for the two steps of the email-link flow
+ * that must not touch the app's session: finding out whose tokens a link carries,
+ * and saving a password with the exact token that was checked. The auth client
+ * can do neither: it works on whatever session is stored at that moment, and a
+ * second client would leave its browser listeners behind.
+ */
+export const authRequest = async (
+  method: 'POST' | 'PUT',
+  path: string,
+  body: object,
+  accessToken?: string,
+): Promise<AuthReply> => {
+  try {
+    const response = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/${path}`, {
+      method,
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${accessToken ?? supabaseAnonKey}`,
+        'Content-Type': 'application/json;charset=UTF-8',
+        'X-Supabase-Api-Version': '2024-01-01', // as auth-js sends
+      },
+      body: JSON.stringify(body),
+    });
+    const answer: unknown = await response.json();
+    return { status: response.status, body: answer };
+  } catch {
+    return { status: 0, body: null };
+  }
+};
+
 // Supabase's recommended React Native wiring: the auto-refresh timer only runs
 // reliably while the app is foregrounded, so start it on `active` and stop it
 // otherwise (a backgrounded timer would fire late and let the session lapse).

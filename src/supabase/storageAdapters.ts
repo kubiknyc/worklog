@@ -44,7 +44,19 @@ async function clearChunks(key: string): Promise<void> {
   await SecureStore.deleteItemAsync(key);
 }
 
-export const SecureStoreAdapter: SessionStorageAdapter = {
+/**
+ * One call at a time, in order. A write deletes the old slices before it stores
+ * the new ones, so a read in between would find nothing and report a signed-in
+ * user as signed out. A call that fails doesn't hold up the ones behind it.
+ */
+let lastCall: Promise<unknown> = Promise.resolve();
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const result = lastCall.then(work);
+  lastCall = result.catch(() => undefined);
+  return result;
+}
+
+const chunkedStore: SessionStorageAdapter = {
   async getItem(key: string): Promise<string | null> {
     const countRaw = await SecureStore.getItemAsync(key);
     if (countRaw == null) return null;
@@ -72,6 +84,12 @@ export const SecureStoreAdapter: SessionStorageAdapter = {
   async removeItem(key: string): Promise<void> {
     await clearChunks(key);
   },
+};
+
+export const SecureStoreAdapter: SessionStorageAdapter = {
+  getItem: (key) => inTurn(() => chunkedStore.getItem(key)),
+  setItem: (key, value) => inTurn(() => chunkedStore.setItem(key, value)),
+  removeItem: (key) => inTurn(() => chunkedStore.removeItem(key)),
 };
 
 /**

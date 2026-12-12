@@ -132,6 +132,53 @@ describe('SecureStoreAdapter', () => {
   });
 });
 
+describe('SecureStoreAdapter calls that overlap', () => {
+  const OLD = sessionOfChunks(3);
+  const NEW = 'N'.repeat(CHUNK_SIZE + 1);
+
+  beforeEach(async () => {
+    // Yield on every call, as the real keychain does, so overlaps can interleave.
+    const pause = () => new Promise<void>((resolve) => setImmediate(resolve));
+    mocked.getItemAsync.mockImplementation(async (key: string) => {
+      await pause();
+      return store.get(key) ?? null;
+    });
+    mocked.deleteItemAsync.mockImplementation(async (key: string) => {
+      await pause();
+      store.delete(key);
+    });
+    await SecureStoreAdapter.setItem(KEY, OLD);
+  });
+
+  it('a read during a write waits for it, instead of finding nobody signed in', async () => {
+    const write = SecureStoreAdapter.setItem(KEY, NEW);
+    expect(await SecureStoreAdapter.getItem(KEY)).toBe(NEW);
+    await write;
+  });
+
+  it('a write during a read does not cut it short', async () => {
+    const read = SecureStoreAdapter.getItem(KEY);
+    await SecureStoreAdapter.setItem(KEY, NEW);
+    expect(await read).toBe(OLD);
+  });
+
+  it('a removal waits its turn and leaves nothing behind', async () => {
+    const write = SecureStoreAdapter.setItem(KEY, NEW);
+    await SecureStoreAdapter.removeItem(KEY);
+    await write;
+    expect(store.size).toBe(0);
+  });
+
+  it('one failed call reports its error and does not hold up the next', async () => {
+    mocked.setItemAsync.mockRejectedValueOnce(new Error('keychain locked'));
+    const failed = SecureStoreAdapter.setItem(KEY, NEW);
+    const next = SecureStoreAdapter.setItem(KEY, NEW);
+    await expect(failed).rejects.toThrow('keychain locked');
+    await next;
+    expect(await SecureStoreAdapter.getItem(KEY)).toBe(NEW);
+  });
+});
+
 describe('WebStorageAdapter', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
